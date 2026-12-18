@@ -17,6 +17,9 @@ function renderStorage(data){
   $('destpath').hidden=target==='library';
   $('catalog').classList.toggle('master',library);
   $('location').textContent=data.library;
+  document.querySelector('.columns table').classList.toggle('noToggle',!toggleView());
+  $('enabledCol').textContent='当前启用';
+  $('enabledCol').title=toggleView()?labels[target]+' 中是否启用':'';
   $('rootLabel').textContent=independent?(masterClient?'主库（'+labels[masterClient]+'）':'公共目录'):'拟用公共目录';
   $('storageHint').textContent=independent?(masterClient?labels[masterClient]+' 的技能目录就是主库，在其中更新技能会同步给已共享的客户端。':'更换目录会核验完整技能包，并切换已有联接。'):'当前由国内版提供技能。启用后，国内版也从公共库接收更新。';
   $('summary').textContent=domesticSource()?'国内版正在提供主库文件。选择技能后可同步给其他客户端。':library?'统一维护整包，已共享的客户端同时更新。':'对比'+(independent?'公共库':'国内版主库')+'与当前客户端，独立副本可单独管理。';
@@ -49,7 +52,8 @@ function skillRow(r){
   const first=master&&!pendingLibrary()?r.consumers.length+' / '+peers+(domesticSource()?' 个其他客户端':' 个客户端'):esc(r.cn||'—');
   const second=master&&!pendingLibrary()?esc(r.date):esc(r.intl||'—');
   const quick=canSend(r)&&!master?'<button class="inlineSync" data-send="'+esc(r.name)+'" '+(preview?'disabled':'')+'>同步</button>':icon('right',15);
-  return '<tr data-key="'+esc(r.name)+'" class="'+(selected===r.name?'current':'')+'"><td><div class="rowtitle">'+check+'<button class="skill" title="'+esc(r.name)+'">'+glyph(r.name)+'<span>'+esc(r.name)+'</span></button></div></td><td>'+first+'</td><td>'+second+'</td><td>'+pill(r.status)+'</td><td>'+quick+'</td></tr>';
+  const toggle=toggleView()?'<td class="toggleCell">'+toggleButton(r)+'</td>':'<td class="toggleCell"></td>';
+  return '<tr data-key="'+esc(r.name)+'" class="'+(selected===r.name?'current':'')+'"><td><div class="rowtitle">'+check+'<button class="skill" title="'+esc(r.name)+'">'+glyph(r.name)+'<span>'+esc(r.name)+'</span></button></div></td><td>'+first+'</td><td>'+second+'</td><td>'+pill(r.status)+'</td>'+toggle+'<td>'+quick+'</td></tr>';
 }
 function skillSources(r,idx){
   if(pendingLibrary()){
@@ -60,8 +64,9 @@ function skillSources(r,idx){
   const locations=master?readyPlatforms().filter(c=>c.id!==target&&c.id!==masterClient).map(c=>route(c.label,r.consumers.includes(c.id)?'已共享':'未连接','link')).join(''):
     route(independent?'公共库':'WorkBuddy 国内版',r.cn,'folder')+route(labels[target],r.intl,'globe');
   const tip=master?'整包更新会应用到所有已共享的客户端。独立副本保持原样。':r.status==='本端独有'?'主库未收录此项。可选择其他客户端同步，全部对齐会保留此项。':hints[idx].replace('国内版主库',independent?'公共库':'国内版主库');
-  const remove=!domesticSource()&&(master||r.intl)?'<button class="remove" id="remove" '+(preview?'disabled':'')+'>'+(master?'从公共库删除':'从此客户端移除')+'</button>':'';
-  const publish=!canSend(r)&&actionable(r)?'<button class="primary" id="share">'+icon(symbols[idx])+(idx===3?'归档此项':'分发此项')+'</button>':'';
+  const locked=target===masterClient;
+  const remove=!domesticSource()&&!locked&&(master||r.intl)?'<button class="remove" id="remove" '+(preview?'disabled':'')+'>'+(master?'从公共库删除':'从此客户端移除')+'</button>':'';
+  const publish=!locked&&!canSend(r)&&actionable(r)?'<button class="primary" id="share">'+icon(symbols[idx])+(idx===3?'归档此项':'分发此项')+'</button>':'';
   const send=canSend(r)?'<button class="primary" id="sendSkill" '+(preview?'disabled':'')+'>'+icon('send')+(independent&&!master?'加入公共库 / 同步':'同步到其他客户端')+'</button>':'';
   const update='<button id="update">'+icon('box')+'整包更新</button>';
   const note='<div class="note">'+tip+'</div>';
@@ -117,11 +122,11 @@ $('checkPage').onchange=e=>{
   selectionState();
 };
 function undoHint(kind){
-  const hints={transfer:'将恢复同步前的客户端目录和公共库状态，未选客户端保持原样。',migrate:'恢复原主库设置和客户端联接，复制到新目录的文件会保留。',adopt:'恢复原主库位置和客户端联接，新主库中复制或替换的内容会保留。',remove:'恢复原目录和对应联接。如果位置已经被占用，回滚会停止。',prompt:'恢复原提示词。此次新建的提示词文件也将撤销。'};
+  const hints={transfer:'将恢复同步前的客户端目录和公共库状态，未选客户端保持原样。',migrate:'恢复原主库设置和客户端联接，复制到新目录的文件会保留。',adopt:'恢复原主库位置和客户端联接，新主库中复制或替换的内容会保留。',remove:'恢复原目录和对应联接。如果位置已经被占用，回滚会停止。',prompt:'恢复原提示词。此次新建的提示词文件也将撤销。',enable:'恢复该技能在客户端配置中的启用状态（Codex config.toml 或 WorkBuddy settings.json）。'};
   return '<p>'+(hints[kind]||'将恢复原目录和原联接，撤回的版本保留在历史目录。')+'</p>';
 }
 // 先由服务端生成受影响清单，再用一次性凭据提交相同范围。
-function planChange(op,names,pick=false,client=null){
+function planChange(op,names,pick=false,client=null,toggle=false){
   run(async()=>{
     const plan=await api('plan',{op,names,pick,client,target,revision});
     if(plan.cancelled)return;
@@ -150,9 +155,10 @@ function planChange(op,names,pick=false,client=null){
         (plan.skipped.length?fileList('国内版已忽略，跳过迁移',plan.skipped).replace('<details>','<details open>')+'<p>跳过项的原联接保持不变，公共目录已有的同名包将保留。</p>':'')+
         '<div class="note">请退出相关客户端。已有文件只在内容一致时复用，冲突会中止。切换后原目录或备份会保留。</div>';
     }else{
-      title=global?'从公共库删除 '+names.length+' 项？':'从 '+labels[target]+' 移除 '+names.length+' 项？';
-      label=global?'确认删除':'确认移除';
+      title=global?'从公共库删除 '+names.length+' 项？':toggle?'在 '+labels[target]+' 停用 '+names[0]+'？':'从 '+labels[target]+' 移除 '+names.length+' 项？';
+      label=global?'确认删除':toggle?'确认停用':'确认移除';
       const effect=global?'将归档公共库整包，并移除列出的共享联接。独立副本和外部来源保留。':
+        toggle?'停用只归档本客户端中的目录或联接，公共目录和其他客户端保持原样；之后可再次点击开关启用，或使用全部对齐恢复。':
         '仅归档本客户端的目录或链接，公共目录和其他客户端保持原样。再次全部对齐可能重新分发。'+
         (target==='opencode'?'OpenCode 仍可能从 ~/.agents/skills 等兼容目录发现同名技能。':'');
       body='<p>'+esc(plan.destination)+'</p>'+(global?'<div class="pair"><strong>公共技能库</strong><span>'+plan.names.length+' 项</span></div>':'')+impact+

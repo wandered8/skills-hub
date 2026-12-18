@@ -152,6 +152,8 @@ def plan(hub, op, names=None, destination=None, client=None):
     elif op == "remove":
         if hub.source_view and not hub.independent:
             raise ValueError("国内版仍提供主库文件，请先启用公共库再单独移除国内版技能。")
+        if hub.target in CLIENTS and hub.roots[hub.target] == hub.master:
+            raise ValueError("当前客户端就是主库，请在公共库视图管理，或先切换主库。")
         if not isinstance(names,list) or not names or any(not isinstance(n,str) for n in names):
             raise ValueError("请选择要删除的技能。")
         scan = hub.scan()

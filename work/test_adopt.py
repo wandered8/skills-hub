@@ -134,5 +134,29 @@ class Adopt(unittest.TestCase):
         self.assertEqual((self.h.roots['codex']/'alpha/data').read_text(),'v1')
         self.assertEqual((self.h.roots['opencode']/'alpha/data').read_text(),'old')
 
+    def test_master_client_toggle_lock(self):
+        self.enable_library()
+        self.adopt('codex')
+        view=self.view('codex')
+        self.assertEqual(view['masterClient'],'codex')
+        self.assertTrue(view['rows'] and all(r['enabled'] for r in view['rows']))
+        with self.assertRaisesRegex(ValueError,'主库'):
+            self.api('/api/plan',dict(target='codex',op='remove',names=['alpha'],revision=view['revision']))
+        # 主库客户端仍可单独停用自己配置中的技能，不删除共享文件也不影响其他客户端。
+        proposal=self.api('/api/plan',dict(target='codex',op='toggle',name='alpha',enabled=False,revision=view['revision']))
+        self.api('/api/execute',dict(target='codex',ticket=proposal['ticket']))
+        self.assertEqual({r['name']:r['enabled'] for r in self.view('codex')['rows']}['alpha'],False)
+        self.assertTrue((self.h.roots['codex']/'alpha'/'SKILL.md').is_file())
+        self.assertEqual({r['name']:r['enabled'] for r in self.view('opencode')['rows']}['alpha'],True)
+        self.undo()
+        self.assertEqual({r['name']:r['enabled'] for r in self.view('codex')['rows']}['alpha'],True)
+        other=self.view('opencode')
+        self.assertEqual({r['name']:r['enabled'] for r in other['rows']},
+                         {'alpha':True,'bravo':False,'extra':True})
+        proposal=self.api('/api/plan',dict(target='opencode',op='remove',names=['alpha'],revision=other['revision']))
+        self.api('/api/execute',dict(target='opencode',ticket=proposal['ticket']))
+        self.assertFalse((self.h.roots['opencode']/'alpha').exists())
+        self.assertTrue((self.h.roots['codex']/'alpha'/'SKILL.md').is_file())
+
 if __name__=='__main__':
     unittest.main(verbosity=2)

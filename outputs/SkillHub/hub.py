@@ -6,6 +6,7 @@ import re
 import shutil
 import stat
 import time
+import tomllib
 import uuid
 from storage import read_location, check_library
 from contextlib import contextmanager
@@ -33,6 +34,386 @@ def safe_path(home, path):
         current /= part
         if identity(current) and (linked(current) or (current.is_file() and current.stat().st_nlink != 1)):
             raise ValueError(f"拒绝操作重定向或多重链接路径：{current}")
+
+
+# 支持独立启用配置的客户端：WorkBuddy 写入 settings.json 的 skillOverrides，Codex 写入 config.toml 的 [[skills.config]]。
+CONFIG_CLIENTS = ("cn", "intl", "codex")
+# WorkBuddy 将技能关闭自动调用/停用时写入的覆盖值。
+WORKBUDDY_DISABLED = ("user-invocable-only", "off", "name-only")
+CODEX_HEADER = re.compile(r"^\s*\[\[\s*skills\.config\s*\]\]\s*(?:#.*)?$")
+CODEX_TABLE = re.compile(r"^\s*\[")
+
+
+def workbuddy_settings_path(home, key):
+    """定位 WorkBuddy 国内版或国际版的用户 settings.json，并校验路径安全。"""
+    directory = ".workbuddy-ai" if key == "intl" else ".workbuddy"
+    path = home / directory / "settings.json"
+    safe_path(home, path)
+    return path
+
+
+def codex_config_path(home):
+    """定位 Codex 用户配置文件 config.toml。"""
+    path = home / ".codex" / "config.toml"
+    safe_path(home, path)
+    return path
+
+
+def normalize_skill_path(value):
+    """按 Windows 规则归一化配置中的技能入口路径，兼容扩展路径前缀与大小写。"""
+    text = str(value).strip()
+    if text.startswith("\\\\?\\"):
+        text = text[4:]
+    return os.path.normcase(os.path.normpath(text))
+
+
+def codex_skill_path(home, name):
+    """返回 Codex 配置中该技能对应的 SKILL.md 入口路径。"""
+    return home / ".codex" / "skills" / name / "SKILL.md"
+
+
+def codex_skill_key(home, name):
+    """返回归一化后的 Codex 技能入口键，用于匹配 [[skills.config]]。"""
+    return normalize_skill_path(codex_skill_path(home, name))
+
+
+def read_settings_json(path):
+    """读取 JSON 配置并保留原始字节用于写前并发校验。"""
+    if not identity(path):
+        return None, {}
+    raw = path.read_bytes()
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise ValueError(f"设置文件格式异常：{path.name}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"设置文件格式异常：{path.name}")
+    return raw, data
+
+
+def workbuddy_overrides(home, key):
+    """读取 WorkBuddy settings.json 中的 skillOverrides 字符串映射。"""
+    path = workbuddy_settings_path(home, key)
+    _, data = read_settings_json(path)
+    overrides = data.get("skillOverrides")
+    if overrides is None:
+        return {}
+    if not isinstance(overrides, dict):
+        raise ValueError("WorkBuddy skillOverrides 配置格式异常。")
+    return {name: value for name, value in overrides.items()
+            if isinstance(name, str) and isinstance(value, str)}
+
+
+def codex_blocks(lines):
+    """按行定位 [[skills.config]] 块及其 path、enabled 位置，保留其他配置原样。"""
+    blocks = []
+    index = 0
+    while index < len(lines):
+        if CODEX_HEADER.match(lines[index].rstrip("\r\n")):
+            start = index
+            index += 1
+            path_value = None
+            path_line = None
+            enabled = True
+            enabled_line = None
+            while index < len(lines) and not CODEX_TABLE.match(lines[index].rstrip("\r\n")):
+                body = lines[index].rstrip("\r\n")
+                if path_line is None:
+                    match = re.match(r"""^\s*path\s*=\s*('(?:[^']*)'|"(?:[^"\\]|\\.)*")\s*(?:#.*)?$""", body)
+                    if match:
+                        try:
+                            path_value = tomllib.loads("v = " + match.group(1))["v"]
+                        except (tomllib.TOMLDecodeError, KeyError):
+                            path_value = None
+                        path_line = index
+                if enabled_line is None:
+                    match = re.match(r"^\s*enabled\s*=\s*(true|false)\s*(?:#.*)?$", body)
+                    if match:
+                        enabled = match.group(1) == "true"
+                        enabled_line = index
+                index += 1
+            blocks.append(dict(start=start, end=index, path=path_value, path_line=path_line,
+                               enabled=enabled, enabled_line=enabled_line))
+        else:
+            index += 1
+    return blocks
+
+
+def codex_skill_entries(home):
+    """读取 Codex config.toml 中 [[skills.config]] 的启用状态，未登记视为启用。"""
+    path = codex_config_path(home)
+    if not identity(path):
+        return {}
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+        raise ValueError("Codex config.toml 格式异常，无法读取技能启用状态。") from exc
+    skills = data.get("skills")
+    if skills is None:
+        return {}
+    if not isinstance(skills, dict):
+        raise ValueError("Codex skills 配置格式异常。")
+    config = skills.get("config")
+    if config is None:
+        return {}
+    if not isinstance(config, list):
+        raise ValueError("Codex skills.config 配置格式异常。")
+    result = {}
+    for item in config:
+        if not isinstance(item, dict):
+            continue
+        path_value = item.get("path")
+        if not isinstance(path_value, str) or not path_value.strip():
+            continue
+        result[normalize_skill_path(path_value)] = item.get("enabled") is not False
+    return result
+
+
+def toml_string(value):
+    """生成 TOML 字符串，普通 Windows 路径沿用 Codex 的单引号字面量写法。"""
+    if "'" not in value and "\n" not in value and "\r" not in value:
+        return "'" + value + "'"
+    return json.dumps(value, ensure_ascii=False)
+
+
+def write_config(path, home, original, content):
+    """同目录临时文件原子写入客户端配置，写入前核对内容未被外部修改。"""
+    tmp = path.with_name(".skill-hub-" + uuid.uuid4().hex + ".tmp")
+    try:
+        safe_path(home, tmp)
+        with tmp.open("xb") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        safe_path(home, path)
+        if original is None:
+            if identity(path) is not None:
+                raise ValueError("配置文件已变化，请刷新后重试。")
+            tmp.rename(path)
+        else:
+            if path.read_bytes() != original:
+                raise ValueError("配置文件已被外部程序修改，请退出客户端后重试。")
+            tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def enable_map(home, key, names):
+    """一次读取客户端配置，返回各技能是否启用；不支持独立开关的客户端按目录存在视为启用。"""
+    names = list(names)
+    if key in ("cn", "intl"):
+        overrides = workbuddy_overrides(home, key)
+        return {name: overrides.get(name) not in WORKBUDDY_DISABLED for name in names}
+    if key == "codex":
+        entries = codex_skill_entries(home)
+        return {name: entries.get(codex_skill_key(home, name), True) for name in names}
+    return {name: True for name in names}
+
+
+def read_skill_enabled(home, key, name):
+    """读取单个技能在客户端配置中的启用状态，不检查技能目录是否存在。"""
+    if key in ("cn", "intl"):
+        return workbuddy_overrides(home, key).get(name) not in WORKBUDDY_DISABLED
+    if key == "codex":
+        return codex_skill_entries(home).get(codex_skill_key(home, name), True)
+    raise ValueError("当前客户端没有独立的技能启用配置。")
+
+
+def workbuddy_override_value(home, key, name):
+    """返回 WorkBuddy skillOverrides 中该技能的原始覆盖值，未设置时为 None。"""
+    return workbuddy_overrides(home, key).get(name)
+
+
+def set_workbuddy_value(home, key, name, value):
+    """按原始覆盖值写回 WorkBuddy skillOverrides；None 表示移除覆盖项。"""
+    path = workbuddy_settings_path(home, key)
+    raw, data = read_settings_json(path)
+    if raw is None:
+        if value is None:
+            return False
+        data = {}
+        overrides = {}
+    else:
+        overrides = data.get("skillOverrides")
+        if overrides is None:
+            overrides = {}
+        if not isinstance(overrides, dict):
+            raise ValueError("WorkBuddy skillOverrides 配置格式异常。")
+    if overrides.get(name) == value and (name in overrides) == (value is not None):
+        return False
+    if value is None:
+        overrides.pop(name, None)
+    else:
+        overrides[name] = value
+    if overrides:
+        data["skillOverrides"] = overrides
+    else:
+        data.pop("skillOverrides", None)
+    content = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    if raw and raw.startswith(b"\xef\xbb\xbf"):
+        content = b"\xef\xbb\xbf" + content
+    write_config(path, home, raw, content)
+    return True
+
+
+def set_workbuddy_enabled(home, key, name, enabled):
+    """写入 WorkBuddy skillOverrides：停用写入 user-invocable-only，启用移除覆盖项。"""
+    before_value = workbuddy_override_value(home, key, name)
+    before = before_value not in WORKBUDDY_DISABLED
+    if before == enabled:
+        path = workbuddy_settings_path(home, key)
+        return False, before, "~/" + path.relative_to(home).as_posix()
+    set_workbuddy_value(home, key, name, None if enabled else "user-invocable-only")
+    path = workbuddy_settings_path(home, key)
+    return True, before, "~/" + path.relative_to(home).as_posix()
+
+
+def set_codex_enabled(home, name, enabled):
+    """更新 Codex config.toml 中该技能的 enabled 值；停用缺项时追加配置块。"""
+    path = codex_config_path(home)
+    display = "~/.codex/config.toml"
+    raw = path.read_bytes() if identity(path) else None
+    text = raw.decode("utf-8-sig") if raw is not None else ""
+    lines = text.splitlines(keepends=True)
+    target = codex_skill_key(home, name)
+    block = next((item for item in codex_blocks(lines)
+                  if item["path"] is not None and normalize_skill_path(item["path"]) == target), None)
+    before = block["enabled"] if block else True
+    if before == enabled:
+        return False, before, display
+    if block is None:
+        entry = "[[skills.config]]\npath = " + toml_string(str(codex_skill_path(home, name))) + "\nenabled = false\n"
+        if text and not text.endswith("\n"):
+            text += "\n"
+        if text:
+            text += "\n"
+        text += entry
+    else:
+        index = block["enabled_line"]
+        if index is not None:
+            line = lines[index]
+            newline = "\r\n" if line.endswith("\r\n") else "\n" if line.endswith("\n") else ""
+            body = line[:-len(newline)] if newline else line
+            match = re.match(r"^(\s*enabled\s*=\s*)(true|false)(\s*(?:#.*)?)$", body)
+            value = "true" if enabled else "false"
+            body = match.group(1) + value + match.group(3) if match else re.match(r"^\s*", body).group(0) + "enabled = " + value
+            lines[index] = body + newline
+        else:
+            insert_at = block["path_line"] + 1 if block["path_line"] is not None else block["end"]
+            lines.insert(insert_at, "enabled = " + ("true" if enabled else "false") + "\n")
+        text = "".join(lines)
+    try:
+        parsed = tomllib.loads(text)
+        skills = parsed.get("skills") if isinstance(parsed, dict) else None
+        entries = skills.get("config") if isinstance(skills, dict) else None
+        matched = any(isinstance(item, dict) and isinstance(item.get("path"), str)
+                      and normalize_skill_path(item["path"]) == target
+                      and (item.get("enabled") is not False) == enabled
+                      for item in (entries if isinstance(entries, list) else []))
+    except (tomllib.TOMLDecodeError, KeyError):
+        matched = False
+    if not matched:
+        raise RuntimeError("Codex 配置更新校验失败，未写入。")
+    content = text.encode("utf-8")
+    if raw and raw.startswith(b"\xef\xbb\xbf"):
+        content = b"\xef\xbb\xbf" + content
+    write_config(path, home, raw, content)
+    return True, before, display
+
+
+def set_skill_enabled(home, key, name, enabled):
+    """按客户端类型写入启用配置，返回是否变化、变更前状态与配置展示路径。"""
+    if key in ("cn", "intl"):
+        return set_workbuddy_enabled(home, key, name, enabled)
+    if key == "codex":
+        return set_codex_enabled(home, name, enabled)
+    raise ValueError("当前客户端没有独立的技能启用配置。")
+
+
+def toggle_plan(hub, name, enabled):
+    """生成启用/停用预览：只处理已分发到当前客户端的技能，返回配置路径与签名。"""
+    if hub.target not in CONFIG_CLIENTS:
+        raise ValueError("当前客户端没有独立的技能启用配置。")
+    if not isinstance(name, str) or not isinstance(enabled, bool):
+        raise ValueError("请选择要启用或停用的技能。")
+    valid(name)
+    scan = hub.scan()
+    if name not in scan:
+        raise ValueError("未找到所选技能。")
+    if not (hub.dest / name / "SKILL.md").is_file():
+        raise ValueError("该技能尚未分发到当前客户端，请先分发后再启用。")
+    before = read_skill_enabled(hub.home, hub.target, name)
+    if before == enabled:
+        raise ValueError("技能启用状态没有变化，请刷新。")
+    before_value = workbuddy_override_value(hub.home, hub.target, name) if hub.target in ("cn", "intl") else None
+    path = codex_config_path(hub.home) if hub.target == "codex" else workbuddy_settings_path(hub.home, hub.target)
+    raw = path.read_bytes() if identity(path) else None
+    signature = hashlib.sha256(json.dumps(
+        [hub.target, name, enabled, before, hashlib.sha256(raw).hexdigest() if raw is not None else None]
+    ).encode()).hexdigest()
+    return {"signature": signature, "name": name, "enabled": enabled, "before": before,
+            "beforeValue": before_value, "configPath": "~/" + path.relative_to(hub.home).as_posix()}
+
+
+def toggle_execute(hub, name, signature, enabled):
+    """在写锁内核对签名并写入启用配置，记录可回滚批次。"""
+    with hub.lock():
+        latest = hub.latest()
+        if latest and latest[1]["status"] != "done":
+            raise ValueError("请先在操作历史恢复未完成的批次。")
+        preview = toggle_plan(hub, name, enabled)
+        if not signature or preview["signature"] != signature:
+            raise ValueError("启用状态或配置已变化，请刷新后重新确认。")
+        label = CLIENTS[hub.target][0]
+        title = ("启用技能" if enabled else "停用技能") + " · " + label + " · " + name
+        folder = hub.batch()
+        record = {"title": title, "kind": "enable", "status": "pending",
+                  "items": [{"root": hub.target, "name": name, "before": preview["before"], "after": enabled,
+                             "beforeValue": preview.get("beforeValue")}]}
+        hub.save(folder, record)
+        try:
+            changed, before, _ = set_skill_enabled(hub.home, hub.target, name, enabled)
+            if not changed or before != preview["before"]:
+                raise RuntimeError("启用配置在写入前发生变化，请刷新。")
+            if read_skill_enabled(hub.home, hub.target, name) != enabled:
+                raise RuntimeError("启用状态写入后核验失败。")
+            record["status"] = "done"
+            hub.save(folder, record)
+        except Exception:
+            try:
+                if read_skill_enabled(hub.home, hub.target, name) == enabled:
+                    if hub.target in ("cn", "intl"):
+                        set_workbuddy_value(hub.home, hub.target, name, preview.get("beforeValue"))
+                    else:
+                        set_skill_enabled(hub.home, hub.target, name, preview["before"])
+            except (ValueError, OSError):
+                pass
+            raise
+        return {"message": f"已{'启用' if enabled else '停用'} {name}（{label}），可在操作历史回滚。"}
+
+
+def restore_enable(hub, folder, record):
+    """回滚启用配置；WorkBuddy 恢复原始覆盖值，发现外部改动时保留现场并停止。"""
+    steps = []
+    for item in reversed(record["items"]):
+        current = read_skill_enabled(hub.home, item["root"], item["name"])
+        if current == item["before"]:
+            continue
+        if current != item["after"]:
+            raise ValueError("技能启用状态有外部修改，已保留现场。")
+        steps.append(item)
+    record["status"] = "restoring"
+    hub.save(folder, record)
+    for item in steps:
+        if item["root"] in ("cn", "intl") and "beforeValue" in item:
+            set_workbuddy_value(hub.home, item["root"], item["name"], item["beforeValue"])
+        else:
+            set_skill_enabled(hub.home, item["root"], item["name"], item["before"])
+    for item in steps:
+        if read_skill_enabled(hub.home, item["root"], item["name"]) != item["before"]:
+            raise RuntimeError("技能启用状态恢复后核验失败。")
+    record["status"] = "undone"
+    hub.save(folder, record)
 
 
 def client_ready(home, key):
@@ -416,6 +797,8 @@ class Hub:
             if latest[1].get("kind") == "prompt":
                 from prompts import restore_prompts
                 restore_prompts(self, *latest)
+            elif latest[1].get("kind") == "enable":
+                restore_enable(self, *latest)
             else:
                 self.restore(*latest)
 

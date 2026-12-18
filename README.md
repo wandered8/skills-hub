@@ -6,12 +6,14 @@
 
 在一个**公共技能库**中维护完整技能包，再通过 Windows 目录联接（Junction）按需共享给多个客户端；支持整包更新、按客户端忽略比对、选择性共享/收录、批量回滚，以及用户级全局提示词的统一编辑与回滚。程序只在本机回环地址运行，数据全部保存在本机。
 
-> 当前版本：`v1.5.0`（协议版本 `skillhub-local-v10`）；仅支持 Windows。
+> 当前版本：`v1.6.0`（协议版本 `skillhub-local-v11`）；仅支持 Windows。
 
 ## 功能特性
 
 - **公共技能库**：启用或切换本地固定盘上的独立目录，逐包复制并核对 SHA-256；首次启用自动迁移 WorkBuddy 国内版已有技能。
 - **多客户端共享**：已共享客户端通过目录联接读取同一份公共包，公共库整包更新后各端同时生效。
+- **技能启用开关**：查看具体客户端时，每项技能显示当前是否启用；Codex 读写 `~/.codex/config.toml` 的 `[[skills.config]]`，WorkBuddy 国内版/国际版读写各自 `settings.json` 的 `skillOverrides`，停用只写配置、不删除技能文件，支持按批次回滚；其他没有独立启用配置的客户端以技能目录是否存在判断。
+- **列表分页**：技能列表默认每页 10 行，底部分页区可用下拉框切换每页 10 / 20 / 50 条，也提供页码按钮与上一页/下一页，翻页保留跨页勾选。
 - **客户端主库切换**：可把某个已初始化的客户端（如 Codex）的技能目录设为公共库，其他已共享客户端改为联接该目录；之后只在该客户端中更新技能即可同步给所有已共享端。切换前给出保留/替换/补入/独有/重联预览，整包复制并校验，原主库保留，可按批次回滚。
 - **动态客户端展示**：查看条和全局提示词页只显示本机已初始化目录的客户端，未安装的平台不占位；同步弹窗仍会列出未初始化项并标注。
 - **整包替换与回滚**：导入/更新先列出文件增删改，再备份并整包替换（不合并旧文件）；所有变更按批次记录，可从最近一批逆序回滚。
@@ -35,7 +37,7 @@
 | Codex | `~/.codex/skills` | `~/.codex/AGENTS.md` |
 | Claude Code | `~/.claude/skills` | `~/.claude/CLAUDE.md` |
 
-只管理以上客户端的**用户级自定义技能与提示词**；内置技能、插件、项目配置、账号与网络设置不在管理范围。Codex 的 `~/.codex/skills` 下以 `.` 开头的条目（如内置的 `.system`）及项目级 `AGENTS.md` 不参与管理；Claude Code 的 `~/.claude/skills` 若含指向 `~/.agents/skills` 等外部目录的联接，同名项会显示为待替换或本端独有，对齐前会备份原联接并可按批次回滚。
+只管理以上客户端的**用户级自定义技能与提示词**；内置技能、插件、项目配置、账号与网络设置不在管理范围。Codex 的 `~/.codex/skills` 下以 `.` 开头的条目（如内置的 `.system`）及项目级 `AGENTS.md` 不参与管理；Claude Code 的 `~/.claude/skills` 若含指向 `~/.agents/skills` 等外部目录的联接，同名项会显示为待替换或本端独有，对齐前会备份原联接并可按批次回滚。技能启用状态：Codex 读取 `~/.codex/config.toml` 的 `[[skills.config]]`，WorkBuddy 读取 `settings.json` 的 `skillOverrides`（`user-invocable-only` / `off` / `name-only` 视为停用）；OpenCode、DeepSeek Harness、Antigravity、Claude Code 以技能目录是否存在为准。
 
 ## 快速开始
 
@@ -66,7 +68,7 @@ python -B -X utf8 '.\outputs\SkillHub\Skill Hub.pyw' --preview
 outputs/
   SkillHub/                  程序源码（Python 标准库 + 原生 HTML/CSS/JS，无前端构建）
     server.py                本机 HTTP 服务、静态文件清单、会话校验、技能快照、重启
-    hub.py                   客户端映射、扫描、联接识别、整包导入/分发、忽略、写锁与历史恢复
+    hub.py                   客户端映射、启用配置读写、扫描、联接识别、整包导入/分发、忽略、写锁与历史恢复
     storage.py               公共库位置选择、路径检查、整包复制与校验
     library.py               启用/更换公共库、设为客户端主库、删除范围预览、暂存与批次提交
     transfer.py              目标选择、同名冲突、整包指纹、一次复制或收录共享
@@ -82,7 +84,7 @@ outputs/
 work/
   test_*.py                  单元测试（文件与业务逻辑、服务交接、HTTP 接口、检查更新）
   *_check.py                 隔离浏览器流程检查（Edge + Node.js）
-  clients.cjs / library.cjs / transfer.cjs / adopt.cjs / browser.cjs   浏览器自动化脚本
+  clients.cjs / library.cjs / transfer.cjs / adopt.cjs / toggle.cjs / pager.cjs / browser.cjs   浏览器自动化脚本
   package_hub.py             按固定清单重建发行 ZIP 并做敏感信息校验
   portable_check.py          解压发行包，在临时用户目录与随机端口验证运行、重启
 ```
@@ -110,6 +112,8 @@ python -B -X utf8 work/ui_check.py
 python -B -X utf8 work/library_check.py
 python -B -X utf8 work/transfer_check.py
 python -B -X utf8 work/adopt_check.py
+python -B -X utf8 work/toggle_check.py
+python -B -X utf8 work/pager_check.py
 ```
 
 ### 重新打包发行版

@@ -47,6 +47,13 @@ class VersionNine(server.Handler):
         super().do_GET()
 
 
+class VersionTen(server.Handler):
+    def do_GET(self):
+        if self.path=="/health":
+            return self.send({"app":"skillhub-local-v10"})
+        super().do_GET()
+
+
 class SameProtocolOldVersion(server.Handler):
     def do_GET(self):
         if self.path=="/health":
@@ -101,6 +108,11 @@ class Startup(unittest.TestCase):
 
     def test_upgrade_running_v9(self):
         old=self.serve(VersionNine)
+        with server.start_server(old.server_port,False) as new:
+            self.assertNotEqual(old.instance,new.instance)
+
+    def test_upgrade_running_v10(self):
+        old=self.serve(VersionTen)
         with server.start_server(old.server_port,False) as new:
             self.assertNotEqual(old.instance,new.instance)
 

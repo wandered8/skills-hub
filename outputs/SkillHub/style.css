@@ -71,10 +71,28 @@ tr.current td:last-child{color:var(--accent)}
 .skill span:last-child{overflow:hidden;max-width:clamp(170px,18vw,305px);text-overflow:ellipsis}
 .pill{border-radius:6px;font-size:12px;gap:6px;padding:3px 9px;white-space:nowrap;font-weight:500}
 .pill:before{width:6px;height:6px}
+/* 当前客户端启用开关与可切换列 */
+table.noToggle th:nth-child(5),table.noToggle td:nth-child(5){display:none}
+.toggleCell{width:1%;white-space:nowrap}
+.toggle{height:auto;padding:0;border:0;border-radius:0;background:none;display:inline-flex;align-items:center;gap:8px;color:var(--muted);font-size:12px;font-weight:500}
+.toggle:hover:not(:disabled){background:none;border:0;color:var(--muted)}
+.toggle .track{width:34px;height:20px;border-radius:999px;background:#cbd3e1;position:relative;transition:background .15s;flex:none}
+.toggle .track:after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #1a2b4033;transition:transform .15s}
+.toggle[aria-checked="true"] .track{background:#1ab687}
+.toggle[aria-checked="true"] .track:after{transform:translateX(14px)}
+.toggle.locked{cursor:default}
+.toggle:disabled{opacity:.55}
+.toggleText{font-variant-numeric:tabular-nums}
 .dim,.empty,.paging,.pair,.desc,dialog p{color:var(--muted)}
 .paging{font-size:13px;padding:14px 20px}
 .paging div{gap:15px;font-variant-numeric:tabular-nums}
 .paging button,.sidehead button{padding:0;width:30px;height:30px}
+.paging .pager{gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.paging .pageSize{display:flex;align-items:center;gap:5px;margin-right:4px;color:var(--muted);font-size:13px}
+.paging .pageSize select{height:30px;padding:0 6px;font-size:13px;max-width:none}
+.paging .pager button{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.paging .pager button[aria-current="page"],.paging .pager button[aria-current="page"]:hover{background:var(--accent);border-color:var(--accent);color:white}
+.paging .ellipsis{width:18px;text-align:center;color:var(--muted)}
 .sidehead{height:62px;border-bottom:1px solid #edf0f5;padding:0 21px}
 #detail{padding:20px 21px}
 #detail .icon{width:44px;height:44px;border-radius:11px}

@@ -26,8 +26,8 @@
 <section class="panel list">
 <div class="tools"><label class="search"><i data-i="search"></i><input type="search" id="q" placeholder="搜索技能名称或描述" aria-label="搜索技能"><kbd>/</kbd></label>
 <select id="group" aria-label="按类型筛选"><option value="">全部类型</option></select><button id="ignoreBatch" hidden>忽略已选</button><button id="bulk" class="remove" hidden>批量删除</button></div>
-<div class="scroll"><table><thead><tr><th><input id="checkPage" type="checkbox" aria-label="选择本页可操作的技能">技能名称</th><th id="masterCol">主库</th><th id="clientCol">国际版</th><th>状态</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
-<div class="paging"><span id="total"></span><div><button id="prev" aria-label="上一页"><i data-i="left"></i></button><span id="page"></span><button id="next" aria-label="下一页"><i data-i="right"></i></button></div></div>
+<div class="scroll"><table><thead><tr><th><input id="checkPage" type="checkbox" aria-label="选择本页可操作的技能">技能名称</th><th id="masterCol">主库</th><th id="clientCol">国际版</th><th>状态</th><th id="enabledCol">当前启用</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="paging"><span id="total"></span><div class="pager"><label class="pageSize">每页<select id="pageSize" aria-label="每页显示数量"><option value="10">10</option><option value="20">20</option><option value="50">50</option></select>条</label><button id="prev" aria-label="上一页"><i data-i="left"></i></button><span id="pages" role="group" aria-label="页码"></span><button id="next" aria-label="下一页"><i data-i="right"></i></button></div></div>
 </section>
 <aside class="panel"><div class="sidehead"><h2>技能详情</h2><div class="actions"><button id="ignoreOne" hidden>忽略比对</button><button id="copy" title="复制技能名称" aria-label="复制技能名称"><i data-i="copy"></i></button></div></div><div id="detail"></div></aside>
 </div></section>

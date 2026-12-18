@@ -115,5 +115,97 @@ class Clients(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.api("/api/legacy",{})
 
+    def test_enabled_switch_view(self):
+        codex_config=self.root/".codex"/"config.toml"
+        extra_path=str(self.h.roots["codex"]/"extra"/"SKILL.md")
+        codex_config.write_text(
+            "# keep comment\nmodel = \"test\"\n\n[[skills.config]]\n"
+            f"path = '{extra_path}'\nenabled = false\n",encoding="utf8")
+        cn_settings=self.root/".workbuddy"/"settings.json"
+        cn_settings.write_text(json.dumps({"locale":"zh","skillOverrides":{"bravo":"user-invocable-only"}}),encoding="utf8")
+        intl_settings=self.root/".workbuddy-ai"/"settings.json"
+        intl_settings.write_text(json.dumps({"skillOverrides":{"alpha":"off"}}),encoding="utf8")
+
+        view=self.api("/api/list",dict(target="codex"))
+        self.assertEqual(view["enableMode"],"config")
+        self.assertEqual(view["enableError"],"")
+        self.assertEqual({r["name"]:(r["present"],r["enabled"]) for r in view["rows"]},
+                         {"alpha":(True,True),"bravo":(False,False),"extra":(True,False)})
+        # 停用 Codex 技能只写 config.toml，不移动技能文件；其他配置保持不变。
+        proposal=self.api("/api/plan",dict(target="codex",op="toggle",name="alpha",enabled=False,revision=view["revision"]))
+        self.assertEqual(proposal["configPath"],"~/.codex/config.toml")
+        self.api("/api/execute",dict(target="codex",ticket=proposal["ticket"]))
+        view=self.api("/api/list",dict(target="codex"))
+        self.assertEqual({r["name"]:(r["status"],r["enabled"]) for r in view["rows"]}["alpha"],("待替换",False))
+        self.assertTrue((self.h.roots["codex"]/"alpha"/"SKILL.md").is_file())
+        text=codex_config.read_text(encoding="utf8")
+        self.assertIn("# keep comment",text)
+        self.assertIn('model = "test"',text)
+        self.assertEqual(text.count("[[skills.config]]"),2)
+        entries={r["name"]:r["enabled"] for r in view["rows"]}
+        self.assertFalse(entries["alpha"])
+        self.assertFalse(entries["extra"])
+        self.h.undo(self.h.latest()[0])
+        view=self.api("/api/list",dict(target="codex"))
+        self.assertEqual({r["name"]:r["enabled"] for r in view["rows"]}["alpha"],True)
+        self.assertEqual({r["name"]:r["enabled"] for r in view["rows"]}["extra"],False)
+        # 启用已有停用项的 Codex 技能，配置回写 enabled = true。
+        proposal=self.api("/api/plan",dict(target="codex",op="toggle",name="extra",enabled=True,revision=view["revision"]))
+        self.api("/api/execute",dict(target="codex",ticket=proposal["ticket"]))
+        self.assertEqual({r["name"]:r["enabled"] for r in self.api("/api/list",dict(target="codex"))["rows"]}["extra"],True)
+        self.h.undo(self.h.latest()[0])
+
+        # WorkBuddy 国际版：off 覆盖值视为停用，启用移除覆盖项。
+        view=self.api("/api/list",dict(target="intl"))
+        self.assertEqual(view["enableMode"],"config")
+        self.assertEqual({r["name"]:(r["present"],r["enabled"]) for r in view["rows"]}["alpha"],(True,False))
+        proposal=self.api("/api/plan",dict(target="intl",op="toggle",name="alpha",enabled=True,revision=view["revision"]))
+        self.assertEqual(proposal["configPath"],"~/.workbuddy-ai/settings.json")
+        self.api("/api/execute",dict(target="intl",ticket=proposal["ticket"]))
+        data=json.loads(intl_settings.read_text(encoding="utf8"))
+        self.assertNotIn("alpha",data.get("skillOverrides",{}))
+        self.assertEqual({r["name"]:r["enabled"] for r in self.api("/api/list",dict(target="intl"))["rows"]}["alpha"],True)
+        self.h.undo(self.h.latest()[0])
+        self.assertEqual(json.loads(intl_settings.read_text(encoding="utf8"))["skillOverrides"],{"alpha":"off"})
+
+        # WorkBuddy 国内版作为主库时同样按配置判断启用状态。
+        view=self.api("/api/list",dict(target="cn"))
+        self.assertEqual({r["name"]:r["enabled"] for r in view["rows"]}["bravo"],False)
+        proposal=self.api("/api/plan",dict(target="cn",op="toggle",name="bravo",enabled=True,revision=view["revision"]))
+        self.api("/api/execute",dict(target="cn",ticket=proposal["ticket"]))
+        self.assertEqual(json.loads(cn_settings.read_text(encoding="utf8")),{"locale":"zh"})
+        self.assertEqual({r["name"]:r["enabled"] for r in self.api("/api/list",dict(target="cn"))["rows"]}["bravo"],True)
+
+        # 未分发技能不能直接改配置；目录型客户端不支持配置开关。
+        view=self.api("/api/list",dict(target="codex"))
+        with self.assertRaisesRegex(ValueError,"尚未分发"):
+            self.api("/api/plan",dict(target="codex",op="toggle",name="bravo",enabled=True,revision=view["revision"]))
+        view=self.api("/api/list",dict(target="opencode"))
+        self.assertEqual(view["enableMode"],"folder")
+        self.assertEqual({r["name"]:r["enabled"] for r in view["rows"]},
+                         {"alpha":True,"bravo":False,"extra":True})
+        with self.assertRaises(ValueError):
+            self.api("/api/plan",dict(target="opencode",op="toggle",name="alpha",enabled=False,revision=view["revision"]))
+
+    def test_enabled_config_guard(self):
+        codex_config=self.root/".codex"/"config.toml"
+        codex_config.write_text("[[skills.config]\nbroken",encoding="utf8")
+        view=self.api("/api/list",dict(target="codex"))
+        self.assertEqual(view["enableMode"],"config")
+        self.assertIn("格式异常",view["enableError"])
+        self.assertEqual({r["name"]:r["enabled"] for r in view["rows"]}["alpha"],True)
+        self.root.joinpath(".workbuddy-ai","settings.json").write_text("{bad",encoding="utf8")
+        view=self.api("/api/list",dict(target="intl"))
+        self.assertIn("格式异常",view["enableError"])
+        # 预览后配置被外部修改，提交必须拒绝且不改写文件。
+        codex_config.write_text("model = \"a\"\n",encoding="utf8")
+        view=self.api("/api/list",dict(target="codex"))
+        proposal=self.api("/api/plan",dict(target="codex",op="toggle",name="alpha",enabled=False,revision=view["revision"]))
+        codex_config.write_text("model = \"a\"\n# external\n",encoding="utf8")
+        with self.assertRaises(ValueError):
+            self.api("/api/execute",dict(target="codex",ticket=proposal["ticket"]))
+        self.assertIn("# external",codex_config.read_text(encoding="utf8"))
+        self.assertNotIn("skills.config",codex_config.read_text(encoding="utf8"))
+
 if __name__=="__main__":
     unittest.main()

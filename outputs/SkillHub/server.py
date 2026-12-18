@@ -14,7 +14,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from hub import Hub, CLIENTS, manifest, identity, linked, skill_name, valid, client_ready
+from hub import Hub, CLIENTS, CONFIG_CLIENTS, manifest, identity, linked, skill_name, valid, client_ready, enable_map, toggle_plan, toggle_execute
 from library import plan, execute
 from storage import check_library
 from transfer import choices, preview_transfer, transfer
@@ -24,9 +24,9 @@ from update import check as check_update, prepare as prepare_update, apply as ap
 # 固定回环地址只供当前电脑的浏览器访问，不在局域网公开。
 HOST, PORT = "127.0.0.1", 18761
 # 启动器通过协议版本判断是否复用服务，避免新版网页操作旧服务。
-APP_ID = "skillhub-local-v10"
+APP_ID = "skillhub-local-v11"
 # 程序版本号，与 GitHub Release 标签对应，用于前端展示和检查更新。
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 BASE = Path(__file__).resolve().parent
 FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
          "/transfer.js": ("transfer.js","text/javascript"),
@@ -140,20 +140,32 @@ class Manager:
         """按当前客户端呈现来源及与主库的差异。"""
         rows = []
         scan, revision = self.snapshot()
+        enable_mode, enable_error, state_map = None, "", {}
+        if self.hub.target in CLIENTS:
+            enable_mode = "config" if self.hub.target in CONFIG_CLIENTS else "folder"
+            try:
+                state_map = enable_map(self.hub.home, self.hub.target, scan)
+            except (ValueError, OSError) as exc:
+                enable_error = str(exc)
         for name, status in scan.items():
             a, b = self.hub.master / name, self.hub.dest / name
             if self.hub.target == "library" and not self.hub.independent:
                 # 所选目录尚未接管，明确区分现有文件和将从国内版补齐的文件。
                 root = a if status == "待复制" else b
                 rows.append(dict(name=name, status=status, cn=origin(a), consumers=[],
-                                 intl="待复制" if root == a else "已有目录", **metadata(root)))
+                                 intl="待复制" if root == a else "已有目录", present=None, enabled=None, **metadata(root)))
                 continue
             root = b if status in ("仅国际版", "本端独有") else a
             consumers = self.hub.consumers(name,self.hub.master) if a.is_dir() else []
+            # 当前客户端目录中是否存在该技能；启用状态读取客户端自身配置，目录不存在时视为未启用。
+            present = (b / "SKILL.md").is_file()
+            enabled = (present and state_map.get(name, True)) if self.hub.target in CLIENTS else None
             rows.append(dict(name=name, status=status, cn=origin(a), consumers=consumers,
                              intl="主库联接" if status=="已共享" and not self.hub.source_view else origin(b),
-                             **metadata(root)))
+                             present=present if self.hub.target in CLIENTS else None,
+                             enabled=enabled, **metadata(root)))
         return {"rows": rows, "revision": revision, "history": self.history(),
+                "enableMode": enable_mode, "enableError": enable_error,
                 # 客户端清单随本机初始化状态返回，前端只展示已存在的平台。
                 "clients":[{"id":key,"label":CLIENTS[key][0],"ready":client_ready(self.hub.home,key),
                             "path":"~/" + CLIENTS[key][1] + "/skills"} for key in CLIENTS],
@@ -213,6 +225,13 @@ class Manager:
             return {"ticket":token,"names":info["names"],"counts":info["counts"],"skipped":info["skipped"],
                     "destination":info["destination"],"fromPath":info["fromPath"],"external":info["external"],
                     "adopt":info["adopt"]}
+        if op=="toggle":
+            name, enabled = data.get("name"), data.get("enabled")
+            info=toggle_plan(self.hub,name,enabled)
+            token=secrets.token_hex(24)
+            self.proposal=(token,time.monotonic(),self.hub.target,op,name,info["signature"],None,enabled)
+            return {"ticket":token,"name":info["name"],"enabled":info["enabled"],
+                    "before":info["before"],"configPath":info["configPath"]}
         if op=="migrate":
             if data.get("pick"):
                 selected=choose_folder(library=True)
@@ -259,6 +278,8 @@ class Manager:
                 raise ValueError("操作预览已失效，请重新确认。")
             if proposal[3]=="transfer":
                 return transfer(self.hub,*proposal[4:])
+            if proposal[3]=="toggle":
+                return toggle_execute(self.hub,proposal[4],proposal[5],proposal[7])
             return execute(self.hub,*proposal[3:])
         if route == "/api/prompts":
             return listing(self.hub)
@@ -444,7 +465,7 @@ def existing_service(port):
     if app == APP_ID and version == VERSION:
         return True
     # 旧协议或同协议旧版本（磁盘文件已更新但旧进程仍在运行）都需要交接退出。
-    if app != APP_ID and app not in ("skillhub-local-v1","skillhub-local-v2","skillhub-local-v3","skillhub-local-v4","skillhub-local-v5","skillhub-local-v6","skillhub-local-v7","skillhub-local-v8","skillhub-local-v9"):
+    if app != APP_ID and app not in ("skillhub-local-v1","skillhub-local-v2","skillhub-local-v3","skillhub-local-v4","skillhub-local-v5","skillhub-local-v6","skillhub-local-v7","skillhub-local-v8","skillhub-local-v9","skillhub-local-v10"):
         raise ValueError("未知本机服务。")
     page = request("/")
     match = re.search(rb'<meta name="session" content="([0-9a-f]{64})">', page)
