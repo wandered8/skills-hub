@@ -17,14 +17,18 @@ function renderStorage(data){
   $('destpath').hidden=target==='library';
   $('catalog').classList.toggle('master',library);
   $('location').textContent=data.library;
-  $('rootLabel').textContent=independent?'公共目录':'拟用公共目录';
-  $('storageHint').textContent=independent?'更换目录会核验完整技能包，并切换已有联接。':'当前由国内版提供技能。启用后，国内版也从公共库接收更新。';
+  $('rootLabel').textContent=independent?(masterClient?'主库（'+labels[masterClient]+'）':'公共目录'):'拟用公共目录';
+  $('storageHint').textContent=independent?(masterClient?labels[masterClient]+' 的技能目录就是主库，在其中更新技能会同步给已共享的客户端。':'更换目录会核验完整技能包，并切换已有联接。'):'当前由国内版提供技能。启用后，国内版也从公共库接收更新。';
   $('summary').textContent=domesticSource()?'国内版正在提供主库文件。选择技能后可同步给其他客户端。':library?'统一维护整包，已共享的客户端同时更新。':'对比'+(independent?'公共库':'国内版主库')+'与当前客户端，独立副本可单独管理。';
   $('masterCol').textContent=library?'共享范围':independent?'公共库':'国内版主库';
   $('clientCol').textContent=library?'文件更新日':labels[target];
   $('migrate').hidden=independent;
   $('migrate').textContent=data.noSource?'创建公共库':'启用公共库';
   $('pickRoot').disabled=$('migrate').disabled=preview;
+  const candidates=readyPlatforms().filter(c=>c.id!==masterClient);
+  $('pickMaster').hidden=!candidates.length;
+  $('pickMaster').textContent=independent?'切换主库客户端':'设为客户端主库';
+  $('pickMaster').disabled=preview;
   if(pendingLibrary()){
     $('summary').textContent='当前为启用前预览。启用后可在这里导入、整包更新、分发和删除公共技能。';
     $('storageHint').textContent='国内版仍是主库。启用时会逐包核验，内容不一致时停止，保留原文件。';
@@ -53,7 +57,7 @@ function skillSources(r,idx){
     return route('WorkBuddy 国内版',r.cn,'folder')+route('拟用公共目录',r.intl,'folder')+'<div class="note">'+tip[idx]+'</div>';
   }
   const master=sourceView();
-  const locations=master?readyPlatforms().filter(c=>c.id!==target).map(c=>route(c.label,r.consumers.includes(c.id)?'已共享':'未连接','link')).join(''):
+  const locations=master?readyPlatforms().filter(c=>c.id!==target&&c.id!==masterClient).map(c=>route(c.label,r.consumers.includes(c.id)?'已共享':'未连接','link')).join(''):
     route(independent?'公共库':'WorkBuddy 国内版',r.cn,'folder')+route(labels[target],r.intl,'globe');
   const tip=master?'整包更新会应用到所有已共享的客户端。独立副本保持原样。':r.status==='本端独有'?'主库未收录此项。可选择其他客户端同步，全部对齐会保留此项。':hints[idx].replace('国内版主库',independent?'公共库':'国内版主库');
   const remove=!domesticSource()&&(master||r.intl)?'<button class="remove" id="remove" '+(preview?'disabled':'')+'>'+(master?'从公共库删除':'从此客户端移除')+'</button>':'';
@@ -113,18 +117,29 @@ $('checkPage').onchange=e=>{
   selectionState();
 };
 function undoHint(kind){
-  const hints={transfer:'将恢复同步前的客户端目录和公共库状态，未选客户端保持原样。',migrate:'恢复原主库设置和客户端联接，复制到新目录的文件会保留。',remove:'恢复原目录和对应联接。如果位置已经被占用，回滚会停止。',prompt:'恢复原提示词。此次新建的提示词文件也将撤销。'};
+  const hints={transfer:'将恢复同步前的客户端目录和公共库状态，未选客户端保持原样。',migrate:'恢复原主库设置和客户端联接，复制到新目录的文件会保留。',adopt:'恢复原主库位置和客户端联接，新主库中复制或替换的内容会保留。',remove:'恢复原目录和对应联接。如果位置已经被占用，回滚会停止。',prompt:'恢复原提示词。此次新建的提示词文件也将撤销。'};
   return '<p>'+(hints[kind]||'将恢复原目录和原联接，撤回的版本保留在历史目录。')+'</p>';
 }
 // 先由服务端生成受影响清单，再用一次性凭据提交相同范围。
-function planChange(op,names,pick=false){
+function planChange(op,names,pick=false,client=null){
   run(async()=>{
-    const plan=await api('plan',{op,names,pick,target,revision});
+    const plan=await api('plan',{op,names,pick,client,target,revision});
     if(plan.cancelled)return;
-    const migrate=op==='migrate',global=target==='library';
-    const impact=Object.entries(plan.counts).map(([k,n])=>'<div class="pair"><strong>'+esc(k)+'</strong><span>'+n+' 项</span></div>').join('');
+    const migrate=op==='migrate',adopt=op==='adopt',global=target==='library';
+    const impact=Object.entries(plan.counts).filter(([,n])=>n>0).map(([k,n])=>'<div class="pair"><strong>'+esc(k)+'</strong><span>'+n+' 项</span></div>').join('');
     let title,body,label;
-    if(migrate){
+    if(adopt){
+      const a=plan.adopt;
+      title='设为 '+a.label+' 主库？';
+      label='确认切换';
+      body='<p>当前主库　'+esc(plan.fromPath)+'</p><p>新主库　'+esc(plan.destination)+'</p>'+
+        '<p>主库技能 '+plan.names.length+' 项：保留 '+a.keep.length+'，替换 '+a.replace.length+'，补入 '+a.add.length+'；新主库独有 '+a.extra.length+' 项。</p>'+
+        fileList('内容不同或为联接，将按当前主库整包覆盖（新主库原条目备份到历史）',a.replace)+
+        fileList('当前主库有、新主库缺失，将复制到新主库',a.add)+
+        fileList('新主库独有，进入主库但默认未分发',a.extra)+
+        impact+
+        '<div class="note">切换后 '+esc(a.label)+' 的技能目录就是主库，在其中更新技能会同步给已共享的客户端。原主库目录保留，操作可在操作历史回滚。</div>';
+    }else if(migrate){
       title=independent?'更换公共目录':'启用公共库';
       label='核验并切换';
       if(!independent&&!plan.names.length&&!plan.skipped.length){
@@ -146,13 +161,29 @@ function planChange(op,names,pick=false){
     body+=fileList('涉及技能',plan.names).replace('<details>','<details open>');
     ask(title,body,label,()=>run(async()=>{
       const response=await api('execute',{target,ticket:plan.ticket});
-      if(migrate){page=1;filter=0;$('q').value='';$('group').value='';}
-      await refresh(migrate?'library':target);
+      if(migrate||adopt){page=1;filter=0;$('q').value='';$('group').value='';}
+      await refresh(migrate||adopt?'library':target);
       toast(response.message);
-    },migrate?'正在逐包核验并切换共享联接，可能需要几分钟，请勿关闭服务…':'正在归档并核验…'));
-    $('accept').classList.toggle('destructive',!migrate);
+    },migrate?'正在逐包核验并切换共享联接，可能需要几分钟，请勿关闭服务…':adopt?'正在写入新主库并切换共享联接，请勿关闭服务…':'正在归档并核验…'));
+    $('accept').classList.toggle('destructive',!migrate&&!adopt);
   },pick?'请选择公共技能文件夹…':'正在检查影响范围…');
 }
+// 选择持有独立技能包的客户端作为新主库，预览前不写入任何文件。
+function chooseMaster(){
+  if(busy||preview)return;
+  const candidates=readyPlatforms().filter(c=>c.id!==masterClient);
+  if(!candidates.length)return;
+  const list=candidates.map(c=>'<label class="receiver"><input type="radio" name="masterPick" value="'+esc(c.id)+'"><span>'+esc(c.label)+'</span><small>'+esc(c.path||'')+'</small></label>').join('');
+  let chosen='';
+  ask(independent?'切换主库客户端':'设为客户端主库',
+    '<p>选择持有独立技能包的客户端作为新主库。它的技能目录将直接成为公共库，其他客户端通过联接共享同一份内容。</p>'+
+    '<div id="masterList">'+list+'</div>'+
+    '<div class="note">当前主库内容会写入或覆盖到新主库，其他已共享客户端改为联接新主库。操作会先备份原条目，可在操作历史回滚。技能目录含外部联接的客户端需先处理这些联接。</div>',
+    '预览切换',()=>{if(chosen)planChange('adopt',null,false,chosen);});
+  $('accept').disabled=true;
+  $('masterList').onchange=()=>{chosen=$('masterList').querySelector('input:checked')?.value||'';$('accept').disabled=!chosen;};
+}
+$('pickMaster').onclick=chooseMaster;
 $('confirm').addEventListener('close',()=>$('accept').classList.remove('destructive'));
 const removeSkills=names=>planChange('remove',names);
 $('bulk').onclick=()=>removeSkills([...checked]);

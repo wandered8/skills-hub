@@ -21,6 +21,8 @@ CLIENTS = {
     "opencode": ("OpenCode", ".config/opencode", "AGENTS.md"),
     "dsh": ("DeepSeek Harness", ".dsh", "AGENTS.md"),
     "agy": ("Antigravity", ".gemini/config", "GEMINI.md"),
+    "codex": ("Codex", ".codex", "AGENTS.md"),
+    "claude": ("Claude Code", ".claude", "CLAUDE.md"),
 }
 
 

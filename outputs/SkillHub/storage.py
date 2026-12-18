@@ -11,8 +11,8 @@ def default_library(home):
 
 
 def check_library(home, path, roots):
-    """限定本地普通目录，避免将系统、客户端、工具或其上级目录用作公共库。"""
-    from hub import safe_path
+    """限定本地普通目录，避免将系统、工具或其上级目录用作公共库；允许已受管客户端的技能目录作为主库。"""
+    from hub import CLIENTS, safe_path
     if not path.is_absolute() or len(path.drive)!=2 or ".." in path.parts or path.parent==path:
         raise ValueError("请选择本机磁盘下的独立文件夹。")
     if ctypes.windll.kernel32.GetDriveTypeW(path.anchor) != 3:
@@ -20,12 +20,14 @@ def check_library(home, path, roots):
     safe_path(Path(path.anchor), path)
     if path.exists() and not path.is_dir():
         raise ValueError("公共库位置已被同名文件占用。")
-    blocked = [root.parent for key,root in roots.items() if key not in ("store","library")]
-    blocked += [home/".codex", home/".agents", home/".cc-switch",home/"AppData/Local/SkillHub",
-                home/".opencode",home/".claude",Path(__file__).resolve().parent]
-    blocked += [Path(os.environ[k]) for k in ("SystemRoot","ProgramFiles","ProgramFiles(x86)") if k in os.environ]
-    if any(path.is_relative_to(p) or p.is_relative_to(path) for p in blocked):
-        raise ValueError("请使用独立文件夹，避免与客户端、系统或应用目录交叉。")
+    # 设为客户端主库后，公共库位置就是该客户端的技能目录，不再与客户端目录互斥。
+    if path not in {root for key, root in roots.items() if key in CLIENTS}:
+        blocked = [root.parent for key,root in roots.items() if key not in ("store","library")]
+        blocked += [home/".codex", home/".agents", home/".cc-switch",home/"AppData/Local/SkillHub",
+                    home/".opencode",home/".claude",Path(__file__).resolve().parent]
+        blocked += [Path(os.environ[k]) for k in ("SystemRoot","ProgramFiles","ProgramFiles(x86)") if k in os.environ]
+        if any(path.is_relative_to(p) or p.is_relative_to(path) for p in blocked):
+            raise ValueError("请使用独立文件夹，避免与客户端、系统或应用目录交叉。")
     return path
 
 

@@ -91,7 +91,7 @@ function chooseClient(id){
   currentId=id;
   const doc=currentClient();
   const ready=clients.filter(c=>c.ready);
-  $('clients').innerHTML=ready.map(c=>'<button data-key="'+c.id+'" class="'+(c.id===id?'chosen':'')+'" aria-pressed="'+(c.id===id)+'"><span class="icon '+({cn:'violet',intl:'blue',opencode:'cyan',dsh:'blue',agy:'green'})[c.id]+'">'+icon(({cn:'box',intl:'globe',opencode:'terminal',dsh:'code',agy:'send'})[c.id])+'</span><span>'+esc(c.label)+'<small>'+(c.error?'暂不可用':!c.exists?'尚未配置':c.text.length.toLocaleString()+' 字符')+'</small></span></button>').join('')||'<div class="empty">本机尚未初始化任何客户端。请先启动要使用的客户端。</div>';
+  $('clients').innerHTML=ready.map(c=>'<button data-key="'+c.id+'" class="'+(c.id===id?'chosen':'')+'" aria-pressed="'+(c.id===id)+'"><span class="icon '+({cn:'violet',intl:'blue',opencode:'cyan',dsh:'blue',agy:'green',codex:'cyan',claude:'amber'})[c.id]+'">'+icon(({cn:'box',intl:'globe',opencode:'terminal',dsh:'code',agy:'send',codex:'terminal',claude:'send'})[c.id])+'</span><span>'+esc(c.label)+'<small>'+(c.error?'暂不可用':!c.exists?'尚未配置':c.text.length.toLocaleString()+' 字符')+'</small></span></button>').join('')||'<div class="empty">本机尚未初始化任何客户端。请先启动要使用的客户端。</div>';
   if(!doc){
     $('agentName').textContent='全局提示词';
     $('legacy').hidden=true;
@@ -112,7 +112,9 @@ function chooseClient(id){
     intl:'只更新国际版的自定义指令，保留语言、风格和工作区等设置。',
     opencode:'使用 OpenCode 2 的全局文件。可从 ~/.opencode/AGENTS.md 载入旧版内容作为草稿。',
     agy:'Antigravity 应用和 CLI 共用此文件，其他读取 GEMINI.md 的工具也可能受影响。',
-    dsh:'管理 DeepSeek Harness 的全局 AGENTS.md。项目内指令保持原样。'
+    dsh:'管理 DeepSeek Harness 的全局 AGENTS.md。项目内指令保持原样。',
+    codex:'管理 Codex 的用户级 AGENTS.md。项目内 AGENTS.md 和 AGENTS.override.md 保持原样。',
+    claude:'管理 Claude Code 的用户级 CLAUDE.md。项目内 CLAUDE.md 保持原样。'
   })[id];
   $('draft').value=doc.text;
   $('draft').disabled=!!doc.error||preview;

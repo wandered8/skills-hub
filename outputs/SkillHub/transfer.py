@@ -27,7 +27,7 @@ def choices(hub, name):
     source = check_source(hub, name)
     options = []
     for key, (label, _, _) in CLIENTS.items():
-        if key == hub.target:
+        if key == hub.target or hub.roots[key] == hub.master:
             continue
         root = hub.roots[key]
         path = root / name
@@ -66,7 +66,7 @@ def preview_transfer(hub, name, targets, collect=False):
     if not isinstance(collect,bool) or (collect and (not hub.independent or hub.source_view)):
         raise ValueError("请先启用公共库，再收录客户端独有的技能。")
     if (not isinstance(targets, list) or (not targets and not collect) or len(targets) > len(CLIENTS)
-            or any(not isinstance(k, str) or k not in CLIENTS or k == hub.target for k in targets)
+            or any(not isinstance(k, str) or k not in CLIENTS or k == hub.target or hub.roots[k] == hub.master for k in targets)
             or len(set(targets)) != len(targets)):
         raise ValueError("请选择一个或多个其他客户端。")
     available = {item["id"]:item for item in choices(hub, name)}

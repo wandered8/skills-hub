@@ -24,7 +24,7 @@ const snap=async name=>fs.writeFileSync('work/'+name+'.png',Buffer.from((await c
 const waitFor=async (expr)=>{for(let i=0;i<90;i++){if(await ev(expr))return;await delay(75)}throw Error('UI timeout '+expr+' '+await ev('document.getElementById("warning").textContent'))}
 const click=async id=>ev('document.getElementById("'+id+'").click()')
 const btn=async (type,key)=>ev("document.querySelector('[data-"+type+"="+key+"]').click()")
-for (const k of ["opencode","agy","dsh"]){
+for (const k of ["opencode","agy","dsh","codex","claude"]){
  await btn("target",k)
  await waitFor("target==='"+k+"' && !busy")
  console.log(k,await ev("document.getElementById('total').textContent"),await ev("document.getElementById('destpath').textContent"))
@@ -35,7 +35,7 @@ await waitFor("document.getElementById('confirm').open")
 await click("accept")
 await waitFor("!busy&&rows.filter(r=>r.status==='已共享').length===2")
 await click("prompts")
-await waitFor("!busy&&document.querySelectorAll('#clients button').length===5")
+await waitFor("!busy&&document.querySelectorAll('#clients button').length===7")
 await ev("document.getElementById('toast').hidden=true"); await snap("demo-prompt")
 await btn("key","opencode")
 await click("legacy")

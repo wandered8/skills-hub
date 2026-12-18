@@ -28,8 +28,8 @@ function icon(name,size=17) {
 document.querySelectorAll('[data-i]').forEach(el=>el.innerHTML=icon(el.dataset.i));
 // 实际状态来自主库扫描，筛选和翻页仅影响视图。
 // 默认打开公共技能库，启用前仅展示拟用目录与国内版的差异。
-let target='auto',independent=false;
-const labels={library:'公共库',cn:'WorkBuddy 国内版',intl:'WorkBuddy 国际版',dsh:'DeepSeek Harness',opencode:'OpenCode',agy:'Antigravity'};
+let target='auto',independent=false,masterClient='';
+const labels={library:'公共库',cn:'WorkBuddy 国内版',intl:'WorkBuddy 国际版',dsh:'DeepSeek Harness',opencode:'OpenCode',agy:'Antigravity',codex:'Codex',claude:'Claude Code'};
 // 后端按本机初始化状态返回客户端清单，只展示已存在的平台。
 let platforms=[];
 const readyPlatforms=()=>platforms.filter(c=>c.ready);
@@ -89,6 +89,7 @@ async function refresh(next=target){
   next=data.target;checked.clear();
   if(next!==target||independent!==data.independent){page=1;filter=0;selected='';$('q').value='';$('group').value='';}
   independent=data.independent;
+  masterClient=data.masterClient||'';
   target=next;
   preview=data.preview;
   $('restart').disabled=preview;
@@ -255,7 +256,7 @@ document.addEventListener('keydown',e=>{if(e.key==='/'&&!$('confirm').open&&!$('
 // 新静态页面可能先于旧进程更新，禁止把新目标发给只识别国际版的旧服务。
 window.addEventListener('DOMContentLoaded',()=>run(async()=>{
   const info=await (await fetch('/health')).json();
-  if(info.app!=='skillhub-local-v8'||info.version!==VERSION){
+  if(info.app!=='skillhub-local-v10'||info.version!==VERSION){
     connection('需要更新服务',false);
     document.querySelectorAll('button:not(#stop),select,input').forEach(el=>el.disabled=true);
     warning('旧版服务仍在运行。请双击 Skill Hub 快捷方式或 Skill Hub.pyw 切换到新版，随后使用新打开的页面。');

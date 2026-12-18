@@ -24,9 +24,9 @@ from update import check as check_update, prepare as prepare_update, apply as ap
 # 固定回环地址只供当前电脑的浏览器访问，不在局域网公开。
 HOST, PORT = "127.0.0.1", 18761
 # 启动器通过协议版本判断是否复用服务，避免新版网页操作旧服务。
-APP_ID = "skillhub-local-v8"
+APP_ID = "skillhub-local-v10"
 # 程序版本号，与 GitHub Release 标签对应，用于前端展示和检查更新。
-VERSION = "1.3.0"
+VERSION = "1.5.0"
 BASE = Path(__file__).resolve().parent
 FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
          "/transfer.js": ("transfer.js","text/javascript"),
@@ -155,7 +155,9 @@ class Manager:
                              **metadata(root)))
         return {"rows": rows, "revision": revision, "history": self.history(),
                 # 客户端清单随本机初始化状态返回，前端只展示已存在的平台。
-                "clients":[{"id":key,"label":CLIENTS[key][0],"ready":client_ready(self.hub.home,key)} for key in CLIENTS],
+                "clients":[{"id":key,"label":CLIENTS[key][0],"ready":client_ready(self.hub.home,key),
+                            "path":"~/" + CLIENTS[key][1] + "/skills"} for key in CLIENTS],
+                "masterClient":next((key for key in CLIENTS if self.hub.roots[key] == self.hub.master), None),
                 "noSource":not self.hub.independent and not identity(self.hub.cn),
                 "ignored":self.hub.ignored.get(self.hub.comparison_client,[]),
                 "independent":self.hub.independent, "library":str(self.hub.library), "target":self.hub.target,
@@ -203,6 +205,14 @@ class Manager:
             token=secrets.token_hex(24)
             self.proposal=(token,time.monotonic(),self.hub.target,op,name,targets,info["signature"],collect)
             return {"ticket":token,"mode":info["mode"],"recipients":info["recipients"]}
+        if op=="adopt":
+            key=data.get("client")
+            info=plan(self.hub,op,client=key)
+            token=secrets.token_hex(24)
+            self.proposal=(token,time.monotonic(),self.hub.target,op,key,info["signature"],None,key)
+            return {"ticket":token,"names":info["names"],"counts":info["counts"],"skipped":info["skipped"],
+                    "destination":info["destination"],"fromPath":info["fromPath"],"external":info["external"],
+                    "adopt":info["adopt"]}
         if op=="migrate":
             if data.get("pick"):
                 selected=choose_folder(library=True)
@@ -267,7 +277,7 @@ class Manager:
             self.hub.undo(last[0])
             return {"message": "已回滚该批次。"}
         # 拟用目录只能预览和发起迁移，禁止误把尚在供给技能的国内版当作公共库写入。
-        if target=="library" and not self.hub.independent and route!="/api/ignore" and not (route=="/api/plan" and data.get("op")=="migrate"):
+        if target=="library" and not self.hub.independent and route!="/api/ignore" and not (route=="/api/plan" and data.get("op") in ("migrate","adopt")):
             raise ValueError("请先启用公共库，再管理公共目录中的技能。")
         scan, revision = self.snapshot()
         if revision != data.get("revision"):
@@ -434,7 +444,7 @@ def existing_service(port):
     if app == APP_ID and version == VERSION:
         return True
     # 旧协议或同协议旧版本（磁盘文件已更新但旧进程仍在运行）都需要交接退出。
-    if app != APP_ID and app not in ("skillhub-local-v1","skillhub-local-v2","skillhub-local-v3","skillhub-local-v4","skillhub-local-v5","skillhub-local-v6","skillhub-local-v7"):
+    if app != APP_ID and app not in ("skillhub-local-v1","skillhub-local-v2","skillhub-local-v3","skillhub-local-v4","skillhub-local-v5","skillhub-local-v6","skillhub-local-v7","skillhub-local-v8","skillhub-local-v9"):
         raise ValueError("未知本机服务。")
     page = request("/")
     match = re.search(rb'<meta name="session" content="([0-9a-f]{64})">', page)

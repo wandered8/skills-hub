@@ -3,7 +3,7 @@ import hashlib
 import json
 from collections import Counter
 
-from hub import CLIENTS, identity, linked, points_to, safe_path, skill_name, stage_share, valid
+from hub import CLIENTS, copy_skill, identity, linked, manifest, points_to, safe_path, skill_name, stage_share, valid
 from storage import check_library, check_destination, seed_library
 
 
@@ -28,17 +28,104 @@ def inventory(hub, names, migration):
             stamp.append([key, info, entry.stat().st_mtime_ns if entry.is_file() else None])
             if key not in CLIENTS:
                 continue
-            if (migration and key == "cn" and not hub.independent) or (key in CLIENTS and points_to(path, master / name)):
+            if (migration and hub.roots[key] == master) or points_to(path, master / name):
                 destinations.append(key)
         rows.append({"name":name, "clients":destinations, "stamp":stamp})
     return rows
 
 
-def plan(hub, op, names=None, destination=None):
-    """生成迁移或删除清单，删除范围限定为当前视图，避免跨客户端误删。"""
+def master_names(hub):
+    """列出当前主库可迁移的技能名；启用公共库前跳过国内版忽略项。"""
+    names, skipped = [], []
+    if not hub.independent and not identity(hub.cn):
+        return names, skipped
+    for p in hub.master.iterdir():
+        if p.name.startswith(".") or not p.is_dir() or not (p/"SKILL.md").is_file():
+            continue
+        if not hub.independent and hub.skips("cn",p.name):
+            skipped.append(p.name)
+        else:
+            names.append(p.name)
+    names.sort()
+    skipped.sort()
+    return names, skipped
+
+
+def adopt_plan(hub, client):
+    """检查目标客户端能否成为主库，列出保留、替换、补入、独有和重新联接的范围。"""
+    if not isinstance(client, str) or client not in CLIENTS:
+        raise ValueError("请选择要设为主库的客户端。")
+    destination = hub.roots[client]
+    master = hub.master
+    if destination == master:
+        raise ValueError(f"{CLIENTS[client][0]} 已经是当前主库。")
+    if hub.independent:
+        check_library(hub.home, hub.library, hub.roots)
+    else:
+        safe_path(hub.home, hub.cn)
+    safe_path(hub.home, destination)
+    if not destination.is_dir():
+        raise ValueError(f"{CLIENTS[client][0]} 的技能目录不存在，请先启动一次该客户端。")
+    names, skipped = master_names(hub)
+    for name in names:
+        if skill_name(master/name) != valid(name) or (hub.independent and linked(master/name)):
+            raise ValueError(f"请核对主库技能名称和来源：{name}")
+    present = {}
+    for p in destination.iterdir():
+        if p.name.startswith(".") or not p.is_dir() or not (p/"SKILL.md").is_file():
+            continue
+        name = valid(p.name)
+        if skill_name(p) != name:
+            raise ValueError(f"技能目录名与 SKILL.md 不一致：{name}")
+        present[name] = p
+    wanted = set(names)
+    keep, replace, add = [], [], []
+    for name in names:
+        p = present.get(name)
+        if p is None:
+            add.append(name)
+        elif linked(p) or manifest(p) != manifest(master/name):
+            # 联接（指向当前主库或外部）与内容不同的副本都以当前主库整包覆盖，原条目备份到历史。
+            replace.append(name)
+        else:
+            keep.append(name)
+    extra = sorted(name for name in present if name not in wanted)
+    blocked = [name for name in extra if linked(present[name])]
+    if blocked:
+        raise ValueError(f"{CLIENTS[client][0]} 的技能目录含无法纳入主库的联接：{'、'.join(blocked)}。请先移除这些联接或改用独立公共目录。")
+    relink = {}
+    for key in CLIENTS:
+        if key == client:
+            continue
+        root = hub.roots[key]
+        if root == master:
+            targets = [name for name in names if identity(master/name)]
+        else:
+            targets = [name for name in names if points_to(root/name, master/name)]
+        if targets:
+            relink[key] = targets
+    counts = Counter()
+    if replace or add:
+        counts[CLIENTS[client][0]] = len(replace) + len(add)
+    for key, targets in relink.items():
+        counts[CLIENTS[key][0]] = len(targets)
+    adopt = dict(client=client, label=CLIENTS[client][0], keep=keep, replace=replace, add=add,
+                 extra=extra, relink=[dict(id=k, label=CLIENTS[k][0], names=v) for k, v in relink.items()])
+    signature = hashlib.sha256(json.dumps(["adopt", client, str(master), str(destination), names,
+                                           keep, replace, add, extra, relink, skipped], sort_keys=True).encode()).hexdigest()
+    return {"signature":signature, "counts":dict(counts), "names":names, "rows":[], "skipped":skipped,
+            "external":0, "destination":str(destination), "fromPath":str(master), "adopt":adopt}
+
+
+def plan(hub, op, names=None, destination=None, client=None):
+    """生成迁移、删除或切换客户端主库的清单，删除范围限定为当前视图。"""
+    if op == "adopt":
+        return adopt_plan(hub, client)
     skipped = []
     if op == "migrate":
         destination=check_library(hub.home, destination or hub.library,hub.roots)
+        if destination in {hub.roots[k] for k in CLIENTS} and destination != hub.library:
+            raise ValueError("客户端技能目录请通过「设为客户端主库」切换。")
         if destination == hub.master or destination.is_relative_to(hub.master) or hub.master.is_relative_to(destination):
             raise ValueError("请选择与现有主库互不包含的其他目录。")
         if hub.independent:
@@ -139,6 +226,47 @@ def migrate(hub, folder, record, preview, destination):
             raise RuntimeError(f"迁移后核验失败：{name}")
 
 
+def adopt(hub, folder, record, preview, client):
+    """把客户端技能目录切换为主库：写入一致内容、重新联接客户端并更新绑定。"""
+    destination = hub.roots[client]
+    master = hub.master
+    names = preview["names"]
+    info = preview["adopt"]
+    relink = {item["id"]: item["names"] for item in info["relink"]}
+    expected = {name: manifest(master/name) for name in names}
+    content = []
+    for name in info["replace"] + info["add"]:
+        item, staged = prepare_item(hub, folder, client, name)
+        copy_skill(master/name, staged)
+        if manifest(staged) != expected[name]:
+            raise RuntimeError(f"复制到新主库的内容不一致：{name}")
+        content.append(item)
+    publish(hub, folder, record, content)
+    links = []
+    for key, targets in relink.items():
+        for name in targets:
+            item, staged = prepare_item(hub, folder, key, name)
+            stage_share(destination/name, staged)
+            links.append(item)
+    publish(hub, folder, record, links)
+    store, staged = prepare_item(hub, folder, "store", "active")
+    staged.mkdir()
+    (staged/"location.txt").write_text(str(destination), encoding="utf8")
+    publish(hub, folder, record, [store])
+    check_library(hub.home, destination, hub.roots)
+    for name in names:
+        if manifest(destination/name) != expected[name]:
+            raise RuntimeError(f"新主库内容核验失败：{name}")
+    for key, targets in relink.items():
+        for name in targets:
+            path = hub.roots[key]/name
+            if not points_to(path, destination/name) or not (path/"SKILL.md").samefile(destination/name/"SKILL.md"):
+                raise RuntimeError(f"切换后核验失败：{name}")
+    for name in info["extra"]:
+        if not (destination/name/"SKILL.md").is_file():
+            raise RuntimeError(f"新主库技能核验失败：{name}")
+
+
 def remove(hub, folder, record, preview):
     """客户端删除只归档该端条目。主库删除先收回已共享联接，再归档整包。"""
     items = []
@@ -159,26 +287,32 @@ def remove(hub, folder, record, preview):
             raise RuntimeError(f"归档核验失败：{item['name']}")
 
 
-def execute(hub, op, names, signature, destination=None):
+def execute(hub, op, names, signature, destination=None, client=None):
     """在独占锁内重新确认变更范围，异常时复用原有逆序恢复逻辑。"""
     with hub.lock():
         latest = hub.latest()
         if latest and latest[1]["status"] != "done":
             raise ValueError("请先在操作历史恢复未完成的批次。")
-        preview = plan(hub,op,names,destination)
+        if op == "adopt":
+            client = client or names
+        preview = plan(hub,op,names,destination,client)
         if not signature or preview["signature"] != signature:
             raise ValueError("变更范围已更新，请刷新并重新预览。")
-        count = len(preview["names"])
-        title = "迁移至独立主库" if op=="migrate" else (
+        count = len(preview["names"]) + (len(preview["adopt"]["extra"]) if op=="adopt" else 0)
+        title = "设为客户端主库 · "+CLIENTS[client][0] if op=="adopt" else "迁移至独立主库" if op=="migrate" else (
             "从独立主库删除" if hub.target=="library" else "从 "+CLIENTS[hub.target][0]+" 移除")
         folder = hub.batch()
         record = {"title":f"{title} · {count} 项","kind":op,"status":"pending","items":[]}
-        if hub.independent and op=="remove":
+        if op=="adopt":
+            record["library"]=preview["destination"]
+        elif hub.independent and op=="remove":
             record["library"]=str(hub.library)
         hub.save(folder,record)
         try:
             if op=="migrate":
                 migrate(hub,folder,record,preview,destination or hub.library)
+            elif op=="adopt":
+                adopt(hub,folder,record,preview,client)
             else:
                 remove(hub,folder,record,preview)
             record["status"]="done"

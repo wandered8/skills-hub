@@ -6,17 +6,18 @@
 
 在一个**公共技能库**中维护完整技能包，再通过 Windows 目录联接（Junction）按需共享给多个客户端；支持整包更新、按客户端忽略比对、选择性共享/收录、批量回滚，以及用户级全局提示词的统一编辑与回滚。程序只在本机回环地址运行，数据全部保存在本机。
 
-> 当前版本：`v1.3.0`（协议版本 `skillhub-local-v8`）；仅支持 Windows。
+> 当前版本：`v1.5.0`（协议版本 `skillhub-local-v10`）；仅支持 Windows。
 
 ## 功能特性
 
 - **公共技能库**：启用或切换本地固定盘上的独立目录，逐包复制并核对 SHA-256；首次启用自动迁移 WorkBuddy 国内版已有技能。
 - **多客户端共享**：已共享客户端通过目录联接读取同一份公共包，公共库整包更新后各端同时生效。
+- **客户端主库切换**：可把某个已初始化的客户端（如 Codex）的技能目录设为公共库，其他已共享客户端改为联接该目录；之后只在该客户端中更新技能即可同步给所有已共享端。切换前给出保留/替换/补入/独有/重联预览，整包复制并校验，原主库保留，可按批次回滚。
 - **动态客户端展示**：查看条和全局提示词页只显示本机已初始化目录的客户端，未安装的平台不占位；同步弹窗仍会列出未初始化项并标注。
 - **整包替换与回滚**：导入/更新先列出文件增删改，再备份并整包替换（不合并旧文件）；所有变更按批次记录，可从最近一批逆序回滚。
 - **按客户端忽略比对**：忽略项退出比对和"全部对齐"，不删除文件、不断开联接。
 - **本端独有技能**：可选择"加入公共库"（收录并改为共享联接）或仅复制一次给指定客户端。
-- **全局提示词**：统一编辑 5 个客户端的用户级提示词，默认按 Markdown 渲染预览，可切回原文编辑；支持多端同步保存、原配置保护与冲突校验。
+- **全局提示词**：统一编辑 7 个客户端的用户级提示词，默认按 Markdown 渲染预览，可切回原文编辑；支持多端同步保存、原配置保护与冲突校验。
 - **在线检查更新**：页面右上角"检查更新"向 GitHub Releases 查询新版本；下载发行包后核对 SHA-256、固定文件清单与版本号，再替换程序文件并自动重启，只动程序文件，不改公共技能库、客户端目录和操作历史。
 - **安全边界**：服务只监听 `127.0.0.1:18761`，页面请求需携带会话令牌，后端校验 Host / Origin / 请求类型；不递归清空联接内文件，不跟随包内链接。
 
@@ -31,8 +32,10 @@
 | OpenCode | `~/.config/opencode/skills` | `~/.config/opencode/AGENTS.md` |
 | DeepSeek Harness | `~/.dsh/skills` | `~/.dsh/AGENTS.md` |
 | Antigravity | `~/.gemini/config/skills` | `~/.gemini/GEMINI.md` |
+| Codex | `~/.codex/skills` | `~/.codex/AGENTS.md` |
+| Claude Code | `~/.claude/skills` | `~/.claude/CLAUDE.md` |
 
-只管理以上客户端的**用户级自定义技能与提示词**；内置技能、插件、项目配置、账号与网络设置不在管理范围。暂不接入 Codex。
+只管理以上客户端的**用户级自定义技能与提示词**；内置技能、插件、项目配置、账号与网络设置不在管理范围。Codex 的 `~/.codex/skills` 下以 `.` 开头的条目（如内置的 `.system`）及项目级 `AGENTS.md` 不参与管理；Claude Code 的 `~/.claude/skills` 若含指向 `~/.agents/skills` 等外部目录的联接，同名项会显示为待替换或本端独有，对齐前会备份原联接并可按批次回滚。
 
 ## 快速开始
 
@@ -65,7 +68,7 @@ outputs/
     server.py                本机 HTTP 服务、静态文件清单、会话校验、技能快照、重启
     hub.py                   客户端映射、扫描、联接识别、整包导入/分发、忽略、写锁与历史恢复
     storage.py               公共库位置选择、路径检查、整包复制与校验
-    library.py               启用/更换公共库、删除范围预览、暂存与批次提交
+    library.py               启用/更换公共库、设为客户端主库、删除范围预览、暂存与批次提交
     transfer.py              目标选择、同名冲突、整包指纹、一次复制或收录共享
     prompts.py               用户级提示词读写、版本摘要、原配置保护与回滚
     update.py                检查 GitHub 发布、下载校验、替换程序文件与失败还原
@@ -79,7 +82,7 @@ outputs/
 work/
   test_*.py                  单元测试（文件与业务逻辑、服务交接、HTTP 接口、检查更新）
   *_check.py                 隔离浏览器流程检查（Edge + Node.js）
-  clients.cjs / library.cjs / transfer.cjs / browser.cjs   浏览器自动化脚本
+  clients.cjs / library.cjs / transfer.cjs / adopt.cjs / browser.cjs   浏览器自动化脚本
   package_hub.py             按固定清单重建发行 ZIP 并做敏感信息校验
   portable_check.py          解压发行包，在临时用户目录与随机端口验证运行、重启
 ```
@@ -106,6 +109,7 @@ Get-ChildItem -Path '.\outputs\SkillHub\*.js' | ForEach-Object {
 python -B -X utf8 work/ui_check.py
 python -B -X utf8 work/library_check.py
 python -B -X utf8 work/transfer_check.py
+python -B -X utf8 work/adopt_check.py
 ```
 
 ### 重新打包发行版
@@ -140,3 +144,4 @@ python -B -X utf8 work/portable_check.py
 - 检查更新需要能访问 `api.github.com` 与 GitHub 下载地址；离线时仅提示失败，不影响本地功能；程序目录需可写。
 - 不支持 macOS / Linux、网络盘、自定义客户端路径或多人远程访问。
 - 目录联接写入测试目前使用替身，缺少真实 NTFS 联接创建、切换和中断恢复的独立端到端测试。
+- 设为客户端主库后，主库目录仍由该客户端和本工具共同使用；请勿同时让两个工具写入同一技能。主库客户端若含指向外部目录的联接，需先处理才能设为公共库。

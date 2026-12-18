@@ -42,13 +42,17 @@ class Portable(unittest.TestCase):
 
     def test_client_platforms_follow_local_dirs(self):
         data=self.call('/api/list',dict(target='auto'))
-        self.assertEqual([c['id'] for c in data['clients']],['cn','intl','opencode','dsh','agy'])
+        self.assertEqual([c['id'] for c in data['clients']],['cn','intl','opencode','dsh','agy','codex','claude'])
         self.assertFalse(any(c['ready'] for c in data['clients']))
         self.assertFalse(any(c['ready'] for c in self.call('/api/prompts',{})['clients']))
         (self.home/'.config/opencode/skills').mkdir(parents=True)
         data=self.call('/api/list',dict(target='auto'))
         self.assertEqual([c['id'] for c in data['clients'] if c['ready']],['opencode'])
         self.assertEqual([c['id'] for c in self.call('/api/prompts',{})['clients'] if c['ready']],['opencode'])
+        (self.home/'.codex/skills').mkdir(parents=True)
+        (self.home/'.claude/skills').mkdir(parents=True)
+        data=self.call('/api/list',dict(target='auto'))
+        self.assertEqual([c['id'] for c in data['clients'] if c['ready']],['opencode','codex','claude'])
 
     def test_initialized_location(self):
         store=self.app.hub.store/'active'

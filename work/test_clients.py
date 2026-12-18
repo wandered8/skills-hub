@@ -14,7 +14,7 @@ class Clients(unittest.TestCase):
         self.addCleanup(self.files.doCleanups)
         self.h=self.files.h
         self.root=self.h.home
-        for key in ("opencode","dsh","agy"):
+        for key in ("opencode","dsh","agy","codex","claude"):
             test_hub.package(self.h.roots[key],"alpha","old")
             test_hub.package(self.h.roots[key],"extra","local")
         self.personal={"locale":"zh","personalization":{"customPrompt":"before","toneStyle":"original"}}
@@ -24,6 +24,8 @@ class Clients(unittest.TestCase):
             (app/"app-config.json").write_text(json.dumps(self.personal))
         (self.root/".dsh"/"AGENTS.md").write_bytes(b"DSH\r\n")
         (self.root/".gemini"/"GEMINI.md").write_bytes(b"\xef\xbb\xbfGEMINI\n")
+        (self.root/".codex"/"AGENTS.md").write_bytes(b"CODEX\r\n")
+        (self.root/".claude"/"CLAUDE.md").write_text("CLAUDE\n",encoding="utf8")
         (self.root/".opencode").mkdir()
         (self.root/".opencode/AGENTS.md").write_text("oldfile")
         self.api=server.Manager(self.h).action
@@ -31,8 +33,8 @@ class Clients(unittest.TestCase):
     def save(self,*keys,text="after"):
         return {"targets":{r["id"]:r["revision"] for r in self.api("/api/prompts",{})["clients"] if r["id"] in keys},"text":text}
 
-    def test_three_destinations_and_undo(self):
-        for key in ("opencode","agy","dsh"):
+    def test_client_destinations_and_undo(self):
+        for key in ("opencode","agy","dsh","codex","claude"):
             view=self.api("/api/list",dict(target=key))
             self.assertEqual(self.api("/api/share",dict(target=key,revision=view["revision"],all=True))["message"],"已处理并核验 2 个技能。")
             self.assertFalse((self.h.intl/"bravo").exists())
@@ -40,7 +42,7 @@ class Clients(unittest.TestCase):
             self.assertEqual(len([r for r in self.api("/api/list",dict(target=key))["rows"] if r["status"]=="已共享"]),2)
             self.h.undo(self.h.latest()[0])
             self.assertEqual((self.h.roots[key]/"alpha/data").read_text(),"old")
-        self.assertFalse((self.root/".codex").exists())
+        self.assertFalse((self.root/".cursor").exists())
 
     def test_ready_platforms(self):
         data=self.api("/api/list",dict(target="auto"))
@@ -52,17 +54,19 @@ class Clients(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.api("/api/share",{"target":"agy","all":True,"revision":rev})
         with self.assertRaises(ValueError):
-            self.api("/api/list",{"target":"codex"})
+            self.api("/api/list",{"target":"cursor"})
         with self.assertRaises(ValueError):
-            self.api("/api/save-prompts",{"targets":{"codex":"x"},"text":"a"})
+            self.api("/api/save-prompts",{"targets":{"cursor":"x"},"text":"a"})
 
-    def test_five_prompts_undo(self):
+    def test_all_prompts_undo(self):
         self.assertEqual(self.api("/api/legacy",{})["text"],"oldfile")
-        self.api("/api/save-prompts",self.save("cn","intl","opencode","agy","dsh",text="中文测试"))
+        self.api("/api/save-prompts",self.save("cn","intl","opencode","agy","dsh","codex","claude",text="中文测试"))
         self.assertEqual({i["text"] for i in self.api("/api/prompts",{})["clients"]},{"中文测试"})
         self.assertNotIn("before",str(self.api("/api/history",{})))
         self.assertEqual((self.root/".opencode/AGENTS.md").read_text(),"oldfile")
         self.assertEqual((self.root/".config/opencode/AGENTS.md").read_text(encoding="utf8"),"中文测试")
+        self.assertEqual((self.root/".codex/AGENTS.md").read_text(encoding="utf8"),"中文测试")
+        self.assertEqual((self.root/".claude/CLAUDE.md").read_text(encoding="utf8"),"中文测试")
         f=self.root/".workbuddy/app/app-config.json"
         config=json.loads(f.read_bytes())
         self.assertEqual(config["personalization"]["toneStyle"],"original")
@@ -73,6 +77,8 @@ class Clients(unittest.TestCase):
         self.assertFalse((self.root/".config/opencode/AGENTS.md").exists())
         self.assertEqual((self.root/".gemini/GEMINI.md").read_bytes(),b"\xef\xbb\xbfGEMINI\n")
         self.assertEqual((self.root/".dsh/AGENTS.md").read_bytes(),b"DSH\r\n")
+        self.assertEqual((self.root/".codex/AGENTS.md").read_bytes(),b"CODEX\r\n")
+        self.assertEqual((self.root/".claude/CLAUDE.md").read_text(encoding="utf8"),"CLAUDE\n")
 
     def test_failure_after_first_write(self):
         real=prompts.write_prompt

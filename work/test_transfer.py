@@ -85,7 +85,7 @@ class Transfer(unittest.TestCase):
         self.assertTrue((self.h.cn/'special/data').exists())
 
     def test_ignore_invalid_targets(self):
-        for targets in [[],["dsh"],["codex"],["cn","cn"],["library"],["../x"]]:
+        for targets in [[],["dsh"],["cursor"],["cn","cn"],["library"],["../x"]]:
             with self.assertRaises(ValueError):self.plan(targets=targets)
         with self.assertRaises(ValueError):self.plan(targets=[],collect=True)
         with self.assertRaises(ValueError):self.plan(name="../extra",targets=["agy"])
