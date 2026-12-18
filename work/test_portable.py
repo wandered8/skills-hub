@@ -1,0 +1,49 @@
+"""覆盖其他用户首次使用、空库初始化、旧设置兼容与异常目录。"""
+import tempfile
+import unittest
+from pathlib import Path
+import test_hub
+from server import Hub, Manager
+
+class Portable(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir="work")
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name).resolve()
+        self.app = Manager(Hub(self.home))
+        self.call = self.app.action
+
+    def plan(self):
+        data = self.call('/api/list',dict(target='auto'))
+        self.assertTrue(data["noSource"])
+        return self.call('/api/plan',dict(target='library',revision=data['revision'],op='migrate'))
+
+    def test_first_run(self):
+        ticket = self.plan()
+        self.assertFalse(self.app.hub.cn.exists())
+        self.assertEqual(ticket["names"],[])
+        self.assertEqual(Path(ticket['destination']),self.home/'SharedSkills')
+        self.call('/api/execute',dict(target='library',ticket=ticket['ticket']))
+        self.assertFalse(self.app.hub.cn.exists())
+        current = self.call('/api/list',dict(target='auto'))
+        self.assertTrue(current["independent"])
+        self.assertEqual(current["rows"],[])
+        self.assertTrue((self.home/'SharedSkills').is_dir())
+        self.call('/api/undo',dict(id=current['history'][0]['id']))
+        self.assertFalse(Hub(self.home).independent)
+
+    def test_no_unrelated_dir(self):
+        (self.home/'SharedSkills').mkdir()
+        note=self.home/'SharedSkills'/'keep.txt'
+        note.write_text('keep')
+        with self.assertRaises(ValueError):self.plan()
+        self.assertEqual(note.read_text(),'keep')
+        self.assertFalse(self.app.hub.store.exists())
+
+    def test_initialized_location(self):
+        store=self.app.hub.store/'active'
+        store.mkdir(parents=True)
+        dest=self.home/'selected'
+        dest.mkdir()
+        (store/'location.txt').write_text(str(dest),encoding="utf8")
+        self.assertEqual(Hub(self.home).master,dest)

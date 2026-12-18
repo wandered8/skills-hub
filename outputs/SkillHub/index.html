@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="session" content="__SESSION__"><title>Skill Hub · 技能管理</title>
+<link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/editor.css">
+<script src="/app.js" defer></script><script src="/editor.js" defer></script><script src="/library.js" defer></script>
+<script src="/transfer.js" defer></script>
+</head>
+<body>
+<header><div class="wrap top">
+<div class="brand"><svg width="34" height="34" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#5045df"/><path d="M7 23l11 6 11-6M7 18l11 6 11-6" stroke="white" stroke-width="2" fill="none" stroke-linejoin="round"/><path d="M6 13l12-6 12 6-12 6Z" fill="white"/></svg>Skill Hub</div>
+<nav><button id="library" class="active"><i data-i="grid"></i>技能管理</button><button id="prompts"><i data-i="book"></i>全局提示词</button><button id="logs"><i data-i="history"></i>操作历史</button></nav>
+<div class="service"><span id="live">连接中</span><button id="restart" title="重新加载本机服务" disabled>重启服务</button><button id="stop" title="停止本机服务" aria-label="停止本机服务"><i data-i="power"></i></button></div>
+</div></header>
+<main class="wrap">
+<div id="warning" hidden role="alert"></div>
+<section id="catalog">
+<div class="intro"><div><h1>技能库</h1><p id="summary">整包更新后，已共享的客户端一起生效。</p></div>
+<div class="actions"><button id="refresh" aria-label="刷新清单" title="刷新清单"><i data-i="refresh"></i></button><button id="ignoredList" hidden>已忽略</button><button id="sync"><i data-i="sync"></i>全部对齐</button><button id="add" class="primary"><i data-i="plus"></i>导入技能</button></div></div>
+<div class="storage"><span class="icon violet"><i data-i="folder"></i></span><div><b id="rootLabel">公共目录</b>　<code id="location"></code><small id="storageHint"></small></div>
+<button id="pickRoot">选择公共目录</button><button id="migrate" class="primary" hidden>启用公共库</button></div>
+<div class="targets"><strong>查看</strong><div id="destinations"><button data-target="library"><i data-i="folder"></i>公共技能库</button><button data-target="cn">WorkBuddy 国内版</button><button data-target="intl">WorkBuddy 国际版</button><button data-target="opencode">OpenCode</button><button data-target="dsh">DeepSeek Harness</button><button data-target="agy">Antigravity</button></div><code id="destpath"></code></div>
+<div id="stats" aria-label="按状态筛选"></div>
+<div class="columns">
+<section class="panel list">
+<div class="tools"><label class="search"><i data-i="search"></i><input type="search" id="q" placeholder="搜索技能名称或描述" aria-label="搜索技能"><kbd>/</kbd></label>
+<select id="group" aria-label="按类型筛选"><option value="">全部类型</option></select><button id="ignoreBatch" hidden>忽略已选</button><button id="bulk" class="remove" hidden>批量删除</button></div>
+<div class="scroll"><table><thead><tr><th><input id="checkPage" type="checkbox" aria-label="选择本页可操作的技能">技能名称</th><th id="masterCol">主库</th><th id="clientCol">国际版</th><th>状态</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="paging"><span id="total"></span><div><button id="prev" aria-label="上一页"><i data-i="left"></i></button><span id="page"></span><button id="next" aria-label="下一页"><i data-i="right"></i></button></div></div>
+</section>
+<aside class="panel"><div class="sidehead"><h2>技能详情</h2><div class="actions"><button id="ignoreOne" hidden>忽略比对</button><button id="copy" title="复制技能名称" aria-label="复制技能名称"><i data-i="copy"></i></button></div></div><div id="detail"></div></aside>
+</div></section>
+<section id="promptPage" hidden>
+<div class="intro"><div><h1>全局提示词</h1><p>选择客户端编辑用户级指令，也可以将当前内容同步到其他客户端。</p></div><button id="readAgain"><i data-i="refresh"></i>重新读取</button></div>
+<div class="promptLayout">
+<aside class="panel"><div class="sidehead"><h2>客户端</h2></div><div id="clients"></div></aside>
+<section class="panel editor">
+<div class="sidehead"><h2 id="agentName"></h2><button id="legacy" hidden>载入旧版</button></div>
+<div class="editBody">
+<code id="promptPath"></code>
+<p id="promptHint" class="dim"></p>
+<textarea spellcheck="false" aria-label="全局提示词内容" id="draft" placeholder="输入适用于该客户端所有项目的指令…"></textarea>
+<div class="pair"><span id="dirty" role="status"></span><span id="count"></span></div>
+<hr><h4>保存到</h4><div id="recipients"></div>
+<div class="pair"><span id="saveHint"></span><button id="savePrompt" class="primary">预览并保存</button></div>
+</div></section></div></section>
+<section id="history" hidden><div class="intro"><div><h1>操作历史</h1><p>技能和全局提示词按操作时间排序，从最近一批开始回滚。</p></div><button id="reload"><i data-i="refresh"></i>刷新</button></div>
+<div class="panel" id="records"></div></section>
+</main>
+<dialog id="confirm"><h2 id="title"></h2><div id="body"></div><footer><button id="cancel">取消</button><button class="primary" id="accept">确认</button></footer></dialog>
+<div id="toast" role="status" hidden></div>
+</body></html>

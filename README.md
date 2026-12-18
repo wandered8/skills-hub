@@ -1,0 +1,134 @@
+# Skill Hub
+
+本地管理多个 Agent 公共技能（Skill）的 Windows 浏览器工具。
+
+在一个**公共技能库**中维护完整技能包，再通过 Windows 目录联接（Junction）按需共享给多个客户端；支持整包更新、按客户端忽略比对、选择性共享/收录、批量回滚，以及用户级全局提示词的统一编辑与回滚。程序只在本机回环地址运行，数据全部保存在本机。
+
+> 当前协议版本：`skillhub-local-v6`；仅支持 Windows。
+
+## 功能特性
+
+- **公共技能库**：启用或切换本地固定盘上的独立目录，逐包复制并核对 SHA-256；首次启用自动迁移 WorkBuddy 国内版已有技能。
+- **多客户端共享**：已共享客户端通过目录联接读取同一份公共包，公共库整包更新后各端同时生效。
+- **整包替换与回滚**：导入/更新先列出文件增删改，再备份并整包替换（不合并旧文件）；所有变更按批次记录，可从最近一批逆序回滚。
+- **按客户端忽略比对**：忽略项退出比对和"全部对齐"，不删除文件、不断开联接。
+- **本端独有技能**：可选择"加入公共库"（收录并改为共享联接）或仅复制一次给指定客户端。
+- **全局提示词**：统一编辑 5 个客户端的用户级提示词，支持多端同步保存、原配置保护与冲突校验。
+- **安全边界**：服务只监听 `127.0.0.1:18761`，页面请求需携带会话令牌，后端校验 Host / Origin / 请求类型；不递归清空联接内文件，不跟随包内链接。
+
+## 支持的客户端
+
+`~` 表示当前 Windows 用户目录，路径由 `hub.py` 的 `CLIENTS` 和 `prompts.py` 的 `location` 确定。
+
+| 客户端 | 技能目录 | 全局提示词 |
+|---|---|---|
+| WorkBuddy 国内版 | `~/.workbuddy/skills` | `~/.workbuddy/app/app-config.json` 的 `personalization.customPrompt` |
+| WorkBuddy 国际版 | `~/.workbuddy-ai/skills` | `~/.workbuddy-ai/app/app-config.json` 的 `personalization.customPrompt` |
+| OpenCode | `~/.config/opencode/skills` | `~/.config/opencode/AGENTS.md` |
+| DeepSeek Harness | `~/.dsh/skills` | `~/.dsh/AGENTS.md` |
+| Antigravity | `~/.gemini/config/skills` | `~/.gemini/GEMINI.md` |
+
+只管理以上客户端的**用户级自定义技能与提示词**；内置技能、插件、项目配置、账号与网络设置不在管理范围。暂不接入 Codex。
+
+## 快速开始
+
+### 方式一：使用发行版（推荐给普通用户）
+
+1. 从本仓库下载 [`outputs/SkillHub-Windows.zip`](outputs/SkillHub-Windows.zip)，完整解压到本机固定文件夹，保留整个 `SkillHub` 目录，请勿从压缩包内直接运行。
+2. 环境要求：Windows + 完整版 CPython（含 Tcl/Tk、`python.exe`、`pythonw.exe`），最低 3.13（已验证 3.14）。无需安装第三方 Python 包。
+3. 双击 `Skill Hub.pyw`，默认浏览器会打开 <http://127.0.0.1:18761/>。若文件被编辑器打开，可右键用 `pythonw.exe` 打开，或使用备用入口 `启动技能管理.cmd`。
+4. 关闭标签页后服务继续运行；右上角"重启服务"会重新加载程序并刷新页面，电源按钮停止服务。程序不会自行设置开机启动。
+
+更完整的操作说明见 [`outputs/SkillHub/使用说明.md`](outputs/SkillHub/使用说明.md)。
+
+### 方式二：直接运行源码
+
+```powershell
+python -B -X utf8 '.\outputs\SkillHub\Skill Hub.pyw'
+```
+
+只读预览（端口 18762，不写入）：
+
+```powershell
+python -B -X utf8 '.\outputs\SkillHub\Skill Hub.pyw' --preview
+```
+
+## 项目结构
+
+```text
+outputs/
+  SkillHub/                  程序源码（Python 标准库 + 原生 HTML/CSS/JS，无前端构建）
+    server.py                本机 HTTP 服务、静态文件清单、会话校验、技能快照、重启
+    hub.py                   客户端映射、扫描、联接识别、整包导入/分发、忽略、写锁与历史恢复
+    storage.py               公共库位置选择、路径检查、整包复制与校验
+    library.py               启用/更换公共库、删除范围预览、暂存与批次提交
+    transfer.py              目标选择、同名冲突、整包指纹、一次复制或收录共享
+    prompts.py               用户级提示词读写、版本摘要、原配置保护与回滚
+    index.html / app.js      页面入口、状态、搜索筛选、分页、预览确认、操作历史、服务控制
+    library.js / transfer.js / editor.js   公共库与忽略、按需同步、全局提示词编辑
+    style.css / editor.css   页面布局与样式
+    使用说明.md              用户操作指南
+    Skill Hub.pyw            无控制台启动入口
+    启动技能管理.cmd          兼容启动入口
+  SkillHub-Windows.zip       发行包（仅含 SkillHub 目录下 16 个程序文件）
+work/
+  test_*.py                  单元测试（文件与业务逻辑、服务交接、HTTP 接口）
+  *_check.py                 隔离浏览器流程检查（Edge + Node.js）
+  clients.cjs / library.cjs / transfer.cjs / browser.cjs   浏览器自动化脚本
+  package_hub.py             按固定清单重建发行 ZIP 并做敏感信息校验
+  portable_check.py          解压发行包，在临时用户目录与随机端口验证运行、重启
+```
+
+## 开发与测试
+
+在仓库根目录执行。单元测试使用 `work/` 下的临时目录与替身联接，不会修改真实客户端数据；HTTP 与浏览器检查需要允许本机回环连接。
+
+```powershell
+# 只读检查（不启动、不切换正式服务）
+python -B -X utf8 '.\outputs\SkillHub\Skill Hub.pyw' --check
+Get-FileHash -LiteralPath '.\outputs\SkillHub-Windows.zip' -Algorithm SHA256
+
+# 代码回归
+python -B -X utf8 -m unittest discover -s work -p 'test_*.py'
+
+# 前端脚本语法检查
+Get-ChildItem -Path '.\outputs\SkillHub\*.js' | ForEach-Object {
+    node --check $_.FullName
+    if ($LASTEXITCODE -ne 0) { throw $_.Name }
+}
+
+# 隔离浏览器流程（需本机 Edge 与带 WebSocket 的 Node.js）
+python -B -X utf8 work/ui_check.py
+python -B -X utf8 work/library_check.py
+python -B -X utf8 work/transfer_check.py
+```
+
+### 重新打包发行版
+
+```powershell
+python -B -X utf8 work/package_hub.py
+if ($LASTEXITCODE -ne 0) { throw '打包失败' }
+python -B -X utf8 work/portable_check.py
+```
+
+`package_hub.py` 会按固定清单重建 `outputs/SkillHub-Windows.zip`，并校验包内不含个人路径或用户名。新增静态资源时需同步维护 `server.py` 的 `FILES` 与 `work/package_hub.py` 的发布清单。
+
+## 数据与回滚
+
+用户数据根目录为 `~/AppData/Local/SkillHub`，不依赖数据库：
+
+| 位置 | 用途 |
+|---|---|
+| `active/location.txt` | 已启用公共目录的位置；盘符离线时不会静默回退到旧主库 |
+| `ignored.json` | 分客户端保存的忽略清单 |
+| `history/<批次>/record.json` | 恢复记录（同目录保存客户端旧目录、联接或提示词备份） |
+| `history/hub.lock` | 跨进程写锁 |
+| `<公共目录>/.skillhub/<批次>` | 公共包同盘暂存与归档 |
+
+备份可能包含明文提示词，请勿公开分享历史目录或提示词内容。
+
+## 已知限制
+
+- 仅支持 Windows，依赖 `_winapi.CreateJunction`、`Path.is_junction`、`msvcrt.locking`、固定盘检查与无窗口启动参数。
+- 不支持 macOS / Linux、网络盘、自定义客户端路径或多人远程访问。
+- 目录联接写入测试目前使用替身，缺少真实 NTFS 联接创建、切换和中断恢复的独立端到端测试。

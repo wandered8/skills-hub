@@ -1,0 +1,80 @@
+'use strict';
+// 草稿只在内存中保存，不把提示词写入浏览器缓存。
+let clients=[],currentId='cn';
+const currentClient=()=>clients.find(c=>c.id===currentId);
+const normal=s=>s.replace(/\r\n?/g,'\n');
+const changed=()=>!$('promptPage').hidden&&currentClient()&&$('draft').value!==normal(currentClient().text);
+const leaveEditor=()=>!changed()||window.confirm('当前提示词有未保存的修改，确定放弃草稿？');
+const recipients=()=>[...$('recipients').querySelectorAll('input:checked')].map(el=>clients.find(c=>c.id===el.value));
+
+// 回读当前文件版本，只有用户进入提示词页才读取提示词内容。
+async function loadPrompts(){
+  const data=await api('prompts');
+  clients=data.clients;preview=data.preview;
+  $('catalog').hidden=true;$('history').hidden=true;$('promptPage').hidden=false;
+  for(const tab of ['library','prompts','logs'])$(tab).classList.toggle('active',tab==='prompts');
+  chooseClient(currentId);
+}
+function chooseClient(id){
+  currentId=id;
+  const doc=currentClient();
+  $('clients').innerHTML=clients.map(c=>'<button data-key="'+c.id+'" class="'+(c.id===id?'chosen':'')+'" aria-pressed="'+(c.id===id)+'"><span class="icon '+({cn:'violet',intl:'blue',opencode:'cyan',dsh:'blue',agy:'green'})[c.id]+'">'+icon(({cn:'box',intl:'globe',opencode:'terminal',dsh:'code',agy:'send'})[c.id])+'</span><span>'+esc(c.label)+'<small>'+(c.error?'暂不可用':!c.exists?'尚未配置':c.text.length.toLocaleString()+' 字符')+'</small></span></button>').join('');
+  $('agentName').textContent=doc.label;
+  $('legacy').hidden=id!=='opencode'||!!doc.error;
+  $('promptPath').textContent=doc.path;
+  $('promptHint').textContent=doc.error||({
+    cn:'只更新个性化设置中的自定义指令。请先退出 WorkBuddy，避免客户端覆盖修改。',
+    intl:'只更新国际版的自定义指令，保留语言、风格和工作区等设置。',
+    opencode:'使用 OpenCode 2 的全局文件。可从 ~/.opencode/AGENTS.md 载入旧版内容作为草稿。',
+    agy:'Antigravity 应用和 CLI 共用此文件，其他读取 GEMINI.md 的工具也可能受影响。',
+    dsh:'管理 DeepSeek Harness 的全局 AGENTS.md。项目内指令保持原样。'
+  })[id];
+  $('draft').value=doc.text;
+  $('draft').disabled=!!doc.error||preview;
+  $('recipients').innerHTML=clients.map(c=>'<label><input type="checkbox" value="'+c.id+'" '+(id===c.id&&!c.error?'checked ':'')+(c.error||preview?'disabled':'')+'>'+esc(c.label)+'</label>').join('');
+  validateDraft();
+}
+// 对勾选的最小输入上限做前置校验，绝不截断内容。
+function validateDraft(){
+  const text=$('draft').value,targets=recipients();
+  const over=targets.some(c=>c.limit&&text.length>c.limit);
+  const limited=targets.find(c=>c.limit);
+  $('count').textContent=text.length.toLocaleString()+(limited?' / '+limited.limit.toLocaleString():'')+' 字符';
+  $('count').classList.toggle('danger',over);
+  $('dirty').textContent=changed()?'有未保存的修改':currentClient().exists?'已读取本机配置':'尚未写入';
+  const count=targets.filter(c=>normal(c.text)!==text).length;
+  $('saveHint').textContent=preview?'当前为只读预览':over?'超过 WorkBuddy 上限，请精简或取消勾选。':!targets.length?'请选择写入目标。':!text.trim()?'请输入提示词。':'将更新 '+count+' 个客户端';
+  $('savePrompt').disabled=preview||over||!text.trim()||!count||!!currentClient().error;
+}
+$('prompts').onclick=$('readAgain').onclick=()=>{if(!busy&&leaveEditor())run(loadPrompts);};
+$('clients').onclick=e=>{
+  const id=e.target.closest('button')?.dataset.key;
+  if(!busy&&id&&id!==currentId&&leaveEditor())chooseClient(id);
+};
+$('legacy').onclick=()=>{if(!busy&&leaveEditor())run(async()=>{
+  const draft=await api('legacy');
+  $('draft').value=draft.text;validateDraft();toast('已载入旧版草稿，尚未保存。');
+});};
+$('draft').oninput=$('recipients').onchange=validateDraft;
+window.addEventListener('beforeunload',e=>{if(changed()){e.preventDefault();e.returnValue=true;}});
+// 仅发送明确选择且内容有变化的客户端，携带各自原始版本用于冲突检测。
+$('savePrompt').onclick=()=>{
+  if(busy)return;
+  const text=$('draft').value;
+  const edits=recipients().filter(c=>normal(c.text)!==text);
+  const targets=Object.fromEntries(edits.map(c=>[c.id,c.revision]));
+  const summary=edits.map(c=>'<div class="pair"><strong>'+esc(c.label)+'</strong><span>'+(c.exists?c.text.length+' 字符':'新建')+' → '+text.length+' 字符</span></div>'+
+    (c.text?'<details><summary>查看原提示词</summary><pre>'+esc(c.text)+'</pre></details>':'')).join('');
+  ask('保存全局提示词？',summary+'<details><summary>查看新提示词</summary><pre>'+esc(text)+'</pre></details><div class="note">将完整替换上列客户端的用户级指令。原提示词会备份在本机，可从操作历史回滚。请先退出相关客户端。</div>','确认保存',()=>{
+    run(async()=>{
+      $('draft').readOnly=true;
+      try{
+        const result=await api('save-prompts',{targets,text});
+        const keep=changed()&&!targets[currentId];
+        await loadPrompts();
+        if(keep){$('draft').value=text;validateDraft();}
+        toast(result.message);
+      }finally{$('draft').readOnly=false;}
+    },'正在保存并核验提示词…');
+  });
+};

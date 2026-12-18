@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.tmp
+# 测试与浏览器临时产物
+work/edge-check*/
+work/tmp*/
+work/*.png
+work/*.log
+# 本机个人文件
+outputs/*.lnk
+outputs/*.png
+outputs/*交接*.md

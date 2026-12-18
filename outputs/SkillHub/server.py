@@ -1,0 +1,455 @@
+"""Skill Hub 本机浏览器服务，提供技能预览、整包替换、分发和回滚。"""
+import hashlib
+import http.client
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from hub import Hub, CLIENTS, manifest, identity, linked, skill_name, valid
+from library import plan, execute
+from storage import check_library
+from transfer import choices, preview_transfer, transfer
+from prompts import listing, legacy, save_prompts
+
+# 固定回环地址只供当前电脑的浏览器访问，不在局域网公开。
+HOST, PORT = "127.0.0.1", 18761
+# 启动器通过协议版本判断是否复用服务，避免新版网页操作旧服务。
+APP_ID = "skillhub-local-v6"
+BASE = Path(__file__).resolve().parent
+FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
+         "/transfer.js": ("transfer.js","text/javascript"),
+         "/library.js": ("library.js","text/javascript"),
+         "/editor.js": ("editor.js", "text/javascript"), "/editor.css": ("editor.css", "text/css"),
+         "/style.css": ("style.css", "text/css")}
+
+
+def choose_folder(library=False):
+    """在独立进程调起 Windows 文件夹选择框，网页不能自行指定任意磁盘路径。"""
+    python = Path(sys.executable).with_name("python.exe")
+    result = subprocess.run([str(python), "-B", "-X", "utf8", str(BASE / "server.py"), "--folder", "library" if library else "skill"],
+                            capture_output=True, timeout=300, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    return result.stdout.decode("utf-8").strip()
+
+
+def select_native():
+    """仅在用户点击导入后显示本机文件夹选择器。"""
+    import tkinter as tk
+    from tkinter import filedialog
+    root = tk.Tk()
+    root.withdraw()
+    root.attributes("-topmost", True)
+    chosen = filedialog.askdirectory(parent=root, title="选择公共技能目录（空目录或已核验副本）" if "library" in sys.argv else "选择包含 SKILL.md 的完整技能文件夹", mustexist=True)
+    root.destroy()
+    print(chosen)
+
+
+def metadata(path):
+    """提取说明、声明版本和入口文件日期。没有版本时留空。"""
+    file = path / "SKILL.md"
+    header = file.read_text(encoding="utf-8-sig", errors="replace")[:12000].split("\n---", 1)[0]
+    def field(key):
+        m = re.search("(?m)^" + key + r":[ \t]*(.+)$", header)
+        return m[1].strip().strip("'\"")[:480] if m else ""
+    return {"description": field("description"), "version": field("version"),
+            "date": datetime.fromtimestamp(file.stat().st_mtime).strftime("%Y-%m-%d")}
+
+
+def origin(path):
+    """展示真实文件来源，区分其他管理器与本地实体目录。"""
+    if not identity(path):
+        return ""
+    if not linked(path):
+        return "本地目录"
+    raw = os.readlink(path).lower()
+    if ".cc-switch" in raw:
+        return "CC Switch"
+    if ".agents" in raw:
+        return "Agents"
+    return "外部链接"
+
+
+class Manager:
+    """维护预览版本和一次性导入凭据，所有变更在本机串行执行。"""
+    def __init__(self, hub):
+        self.hub = hub
+        self.pending = None
+        self.proposal = None
+
+    def pending_library(self):
+        """对比拟用目录与国内版的技能名称，预览不创建目录，也不判定同名包内容一致。"""
+        hub = self.hub
+        scan = {name:"待复制" for name in Hub(hub.home,"cn").scan()} if identity(hub.cn) else {}
+        root = check_library(hub.home,hub.library,hub.roots)
+        if root.is_dir():
+            for folder in root.iterdir():
+                if hub.skips("cn",folder.name):
+                    continue
+                if folder.name.startswith(".") or linked(folder) or not folder.is_dir():
+                    continue
+                entry = folder / "SKILL.md"
+                if not identity(entry) or linked(entry) or not entry.is_file():
+                    continue
+                name = valid(folder.name)
+                scan[name] = "同名待核验" if name in scan else "仅拟用目录"
+        return scan
+
+    def snapshot(self):
+        """绑定预览状态、目录身份及入口修改时间，防止旧页面误操作。"""
+        pending = self.hub.target == "library" and not self.hub.independent
+        scan = self.pending_library() if pending else self.hub.scan()
+        stamp = [self.hub.target, str(self.hub.master), str(self.hub.dest), scan, self.hub.ignored]
+        for name in scan:
+            for root in (self.hub.master, self.hub.dest):
+                if pending and root == self.hub.dest and scan[name] == "待复制":
+                    continue
+                folder = root / name
+                if identity(folder):
+                    stamp.append((identity(folder), (folder / "SKILL.md").stat().st_mtime_ns))
+        signature = hashlib.sha256(json.dumps(stamp).encode()).hexdigest()
+        return scan, signature
+
+    def history(self):
+        """只向页面返回恢复所需的摘要，不发送原始文件或日志。"""
+        return [{"id": p.name, "title": d["title"], "status": d["status"], "kind": d.get("kind","skill"),
+                 "date": datetime.strptime(p.name[:15], "%Y%m%d-%H%M%S").strftime("%Y-%m-%d %H:%M:%S"),
+                 "names": sorted({item["name"] for item in d["items"] if item["root"]!="store"})}
+                for p, d in self.hub.records()]
+
+    def view(self):
+        """按当前客户端呈现来源及与主库的差异。"""
+        rows = []
+        scan, revision = self.snapshot()
+        for name, status in scan.items():
+            a, b = self.hub.master / name, self.hub.dest / name
+            if self.hub.target == "library" and not self.hub.independent:
+                # 所选目录尚未接管，明确区分现有文件和将从国内版补齐的文件。
+                root = a if status == "待复制" else b
+                rows.append(dict(name=name, status=status, cn=origin(a), consumers=[],
+                                 intl="待复制" if root == a else "已有目录", **metadata(root)))
+                continue
+            root = b if status in ("仅国际版", "本端独有") else a
+            consumers = self.hub.consumers(name,self.hub.master) if a.is_dir() else []
+            rows.append(dict(name=name, status=status, cn=origin(a), consumers=consumers,
+                             intl="主库联接" if status=="已共享" and not self.hub.source_view else origin(b),
+                             **metadata(root)))
+        return {"rows": rows, "revision": revision, "history": self.history(),
+                "noSource":not self.hub.independent and not identity(self.hub.cn),
+                "ignored":self.hub.ignored.get(self.hub.comparison_client,[]),
+                "independent":self.hub.independent, "library":str(self.hub.library), "target":self.hub.target,
+                "destination": str(self.hub.library) if self.hub.target=="library" else "~/" + CLIENTS[self.hub.target][1] + "/skills"}
+
+    def prepare(self, selected, scan, revision):
+        """先比较完整技能包，明确列出将从活动目录移走的文件。"""
+        self.pending = None
+        chosen = choose_folder()
+        if not chosen:
+            return {"cancelled": True}
+        folder = Path(chosen).resolve(strict=True)
+        name = skill_name(folder)
+        if self.hub.skips(self.hub.target,name) or (not self.hub.independent and self.hub.skips("cn",name)):
+            raise ValueError("本端或国内版主库已忽略此技能，请先恢复比对。")
+        if selected and selected != name:
+            raise ValueError(f"所选技能为 {name}，与当前条目 {selected} 不一致。")
+        if name.lower() in {x.lower() for x in scan} and name not in scan:
+            raise ValueError("技能名称大小写不一致。")
+        if any(folder.is_relative_to(h) or h.is_relative_to(folder) for h in
+               (self.hub.history,self.hub.previous_history,self.hub.library/".skillhub")):
+            raise ValueError("不能将历史目录或它的上级目录作为来源。")
+        old = (self.hub.dest if scan.get(name) in ("仅国际版","本端独有") else self.hub.master) / name
+        if name in scan and old.samefile(folder):
+            raise ValueError("请从另一个文件夹选择新版，当前目录已经在使用。")
+        new_files = manifest(folder)
+        old_files = manifest(old) if name in scan else {}
+        ticket = secrets.token_hex(20)
+        self.pending = (ticket, time.monotonic(), revision, name, folder, new_files, old, old_files)
+        return dict(ticket=ticket, name=name, count=len(new_files), source=str(folder),
+                    added=len(new_files.keys()-old_files.keys()),
+                    changed=sum(old_files[k]!=new_files[k] for k in old_files.keys() & new_files.keys()),
+                    removed=sorted(old_files.keys()-new_files.keys()), **metadata(folder))
+
+    def propose(self, data):
+        """生成仅本次会话可提交的变更，路径只来自默认位置或系统选择框。"""
+        self.proposal=None
+        op=data.get("op")
+        names=data.get("names")
+        destination=None
+        if op=="transfer":
+            name, targets=data.get("name"),data.get("targets")
+            collect=data.get("collect",False)
+            info=preview_transfer(self.hub,name,targets,collect)
+            token=secrets.token_hex(24)
+            self.proposal=(token,time.monotonic(),self.hub.target,op,name,targets,info["signature"],collect)
+            return {"ticket":token,"mode":info["mode"],"recipients":info["recipients"]}
+        if op=="migrate":
+            if data.get("pick"):
+                selected=choose_folder(library=True)
+                if not selected:
+                    return {"cancelled":True}
+                destination=Path(selected)
+            else:
+                destination=self.hub.library
+        info=plan(self.hub,op,names,destination)
+        token=secrets.token_hex(24)
+        self.proposal=(token,time.monotonic(),self.hub.target,op,names,info["signature"],destination)
+        return {"ticket":token, "names":info["names"], "counts":info["counts"], "skipped":info["skipped"],
+                "destination":str(destination or self.hub.dest),"external":info["external"],
+                "fromPath":str(self.hub.master)}
+
+    def action(self, route, data):
+        """执行已经预览的操作，不接受浏览器提供的文件路径或命令。"""
+        target=data.get("target","intl") if route in (
+            "/api/list","/api/share","/api/choose","/api/install","/api/plan","/api/execute","/api/targets","/api/ignore") else "intl"
+        if target=="auto" and route=="/api/list":
+            target="library"
+        self.hub=Hub(self.hub.home,target)
+        if route=="/api/execute":
+            proposal,self.proposal=self.proposal,None
+            if not proposal or proposal[0]!=data.get("ticket") or time.monotonic()-proposal[1]>900 or proposal[2]!=target:
+                raise ValueError("操作预览已失效，请重新确认。")
+            if proposal[3]=="transfer":
+                return transfer(self.hub,*proposal[4:])
+            return execute(self.hub,*proposal[3:])
+        if route == "/api/prompts":
+            return listing(self.hub)
+        if route == "/api/legacy":
+            return legacy(self.hub)
+        if route == "/api/save-prompts":
+            return save_prompts(self.hub, data)
+        if route == "/api/list":
+            return self.view()
+        if route == "/api/history":
+            return {"history": self.history()}
+        if route == "/api/undo":
+            last = self.hub.latest()
+            if not last or last[0].name != data.get("id"):
+                raise ValueError("历史已变化，请刷新。")
+            self.hub.undo(last[0])
+            return {"message": "已回滚该批次。"}
+        # 拟用目录只能预览和发起迁移，禁止误把尚在供给技能的国内版当作公共库写入。
+        if target=="library" and not self.hub.independent and route!="/api/ignore" and not (route=="/api/plan" and data.get("op")=="migrate"):
+            raise ValueError("请先启用公共库，再管理公共目录中的技能。")
+        scan, revision = self.snapshot()
+        if revision != data.get("revision"):
+            raise ValueError("技能目录已变化，请刷新清单后重试。")
+        if route=="/api/ignore":
+            return self.hub.set_ignored(data.get("names"),data.get("ignore"),scan)
+        if route=="/api/plan":
+            return self.propose(data)
+        if route=="/api/targets":
+            return {"options":choices(self.hub,data.get("name"))}
+        key = data.get("name")
+        if key is not None and (not isinstance(key, str) or valid(key) not in scan):
+            raise ValueError("请重新选择技能。")
+        if route == "/api/choose":
+            return self.prepare(key, scan, revision)
+        if route == "/api/install":
+            if not self.pending:
+                raise ValueError("请重新选择技能包。")
+            ticket, start, rev, name, folder, files, old, original = self.pending
+            self.pending = None
+            if ticket != data.get("ticket") or rev != revision or time.monotonic()-start > 900:
+                raise ValueError("导入预览已过期，请重新选择技能包。")
+            def verify(staged):
+                if manifest(staged) != files or (original and manifest(old) != original):
+                    raise ValueError("文件已发生变化，已取消替换，请重新预览。")
+            self.hub.apply(scan, name, folder, verify_copy=verify)
+            return {"message": f"{name} 已整包安装并核验共享关系。"}
+        if route == "/api/share" and (key or data.get("all") is True):
+            count = self.hub.apply(scan, key)
+            return {"message": f"已处理并核验 {count} 个技能。"}
+        raise ValueError("未知操作。")
+
+
+class LocalServer(ThreadingHTTPServer):
+    """仅提供固定的静态文件及受会话令牌保护的本机接口。"""
+    daemon_threads = False
+    allow_reuse_address = False
+
+    def __init__(self, port, hub, preview=False):
+        super().__init__((HOST, port), Handler)
+        self.host = f"{HOST}:{self.server_port}"
+        self.token = secrets.token_hex(32)
+        self.guard = threading.Lock()
+        self.manager = Manager(hub)
+        self.preview = preview
+        # 每次启动的公开实例标识只供浏览器判断是否已经切换进程。
+        self.instance = secrets.token_hex(12)
+        self.closing = False
+        self.restart = False
+
+
+class Handler(BaseHTTPRequestHandler):
+    """校验 Host、同源请求及随机令牌，避免其他站点调用写入接口。"""
+    def log_message(self, *args):
+        pass
+
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(15)
+
+    def send(self, body, status=200, mime="application/json"):
+        if not isinstance(body, bytes):
+            body = json.dumps(body, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "same-origin")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        """仅向固定回环主机提供页面和服务识别信息。"""
+        if self.headers.get("Host") != self.server.host:
+            return self.send({},403)
+        if self.path == "/health":
+            return self.send({"app":APP_ID,"instance":self.server.instance})
+        if self.path == "/favicon.ico":
+            return self.send(b"",204)
+        if self.path not in FILES:
+            return self.send({},404)
+        file, mime = FILES[self.path]
+        content = (BASE / file).read_bytes()
+        if self.path == "/":
+            content = content.replace(b"__SESSION__", self.server.token.encode())
+        self.send(content, mime=mime)
+
+    def do_POST(self):
+        """限制请求体、跨站访问和并发变更，失败时只返回必要信息。"""
+        srv = self.server
+        if (self.headers.get("Host") != srv.host or self.headers.get("Origin") != "http://"+srv.host
+            or self.headers.get("X-Skill-Hub") != srv.token or self.headers.get_content_type()!="application/json"):
+            return self.send({"error":"页面会话无效，请重新加载。"},403)
+        try:
+            size = int(self.headers.get("Content-Length", "-1"))
+            limit = 2 * 1024 * 1024 if self.path == "/api/save-prompts" else 65536
+            if not 0 <= size <= limit or self.headers.get("Transfer-Encoding"):
+                return self.send({},413)
+            data = json.loads(self.rfile.read(size))
+            if not isinstance(data,dict):
+                return self.send({},400)
+            if not srv.guard.acquire(False):
+                return self.send({"error":"有操作正在执行，请稍后重试。"},409)
+            try:
+                if srv.closing:
+                    return self.send({"error":"服务正在退出，请稍后重新打开。"},409)
+                if self.path in ("/api/stop","/api/restart"):
+                    if self.path == "/api/restart" and srv.preview:
+                        return self.send({"error":"只读预览不支持重启。"},403)
+                    # 与写入共用互斥锁，退出过程中不允许其他标签页发起新操作。
+                    srv.restart = self.path == "/api/restart"
+                    srv.closing = True
+                    try:
+                        self.send({"message":"服务正在重启" if srv.restart else "服务已停止","instance":srv.instance})
+                    finally:
+                        threading.Thread(target=srv.shutdown, daemon=True).start()
+                    return
+                if srv.preview and self.path not in ("/api/list","/api/history","/api/prompts","/api/legacy"):
+                    return self.send({"error":"当前为只读预览，请启动本机管理服务。"},403)
+                result = srv.manager.action(self.path, data)
+                result["preview"] = srv.preview
+            finally:
+                srv.guard.release()
+            self.send(result)
+        except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            self.send({"error":str(exc)},400)
+        except Exception:
+            self.send({"error":"处理失败，请刷新清单并检查操作历史。"},500)
+
+
+def existing_service(port):
+    """复用同版本服务。仅对提供本站页面的旧版实例请求正常退出，繁忙时不打断操作。"""
+    def request(path, token=None):
+        conn = http.client.HTTPConnection(HOST, port, timeout=3)
+        try:
+            if token is None:
+                conn.request("GET", path)
+            else:
+                conn.request("POST", path, b"{}", {"Content-Type":"application/json",
+                             "Origin":f"http://{HOST}:{port}", "X-Skill-Hub":token})
+            response = conn.getresponse()
+            if response.status != 200:
+                raise ValueError("服务正在处理其他请求或端口被占用。")
+            return response.read(65536)
+        finally:
+            conn.close()
+    app = json.loads(request("/health")).get("app")
+    if app == APP_ID:
+        return True
+    if app not in ("skillhub-local-v1","skillhub-local-v2","skillhub-local-v3","skillhub-local-v4","skillhub-local-v5"):
+        raise ValueError("未知本机服务。")
+    page = request("/")
+    match = re.search(rb'<meta name="session" content="([0-9a-f]{64})">', page)
+    if not match or b"<title>Skill Hub" not in page:
+        raise ValueError("旧版页面校验失败。")
+    request("/api/stop", match[1].decode("ascii"))
+    return False
+
+
+def start_server(port, preview):
+    """首次启动绑定本机端口，升级时等待旧监听器正常释放。"""
+    hub = Hub()
+    try:
+        return LocalServer(port, hub, preview)
+    except OSError:
+        if existing_service(port):
+            return None
+    for attempt in range(25):
+        time.sleep(0.2)
+        try:
+            return LocalServer(port, Hub(), preview)
+        except OSError:
+            if attempt == 24:
+                raise
+
+
+def restart_background():
+    """旧进程释放监听端口后，用本机解释器重新载入程序，不再打开额外标签页。"""
+    subprocess.Popen([sys.executable, "-B", "-X", "utf8", str(BASE / "Skill Hub.pyw"), "--background"],
+                     cwd=BASE, creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def main():
+    """启动本机服务，重复启动时复用已运行的实例。"""
+    if "--folder" in sys.argv:
+        select_native()
+        return
+    if "--check" in sys.argv:
+        print("Skills:",len(Manager(Hub(target="library")).view()["rows"]))
+        return
+    preview = "--preview" in sys.argv
+    background = "--background" in sys.argv
+    port = PORT+1 if preview else PORT
+    url = f"http://{HOST}:{port}/"
+    try:
+        server = start_server(port, preview)
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, f"启动本机服务失败（端口 {port}）。\n{exc}","Skill Hub",16)
+        return
+    if server is None:
+        if not background:
+            webbrowser.open(url)
+        return
+    with server:
+        if not preview and not background:
+            webbrowser.open(url)
+        server.serve_forever()
+    if server.restart:
+        restart_background()
+
+
+if __name__ == "__main__":
+    main()

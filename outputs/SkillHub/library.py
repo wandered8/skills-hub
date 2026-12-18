@@ -1,0 +1,189 @@
+"""独立主库的迁移与可恢复删除，所有变更沿用 Skill Hub 的批次日志。"""
+import hashlib
+import json
+from collections import Counter
+
+from hub import CLIENTS, identity, linked, points_to, safe_path, skill_name, stage_share, valid
+from storage import check_library, check_destination, seed_library
+
+
+def inventory(hub, names, migration):
+    """记录主库和受管目录中每个技能的直接位置，避免确认后范围变化。"""
+    for key in CLIENTS:
+        safe_path(hub.home, hub.roots[key])
+    master = hub.master
+    rows = []
+    for name in names:
+        valid(name)
+        destinations = []
+        stamp = []
+        for key in (*CLIENTS, "library"):
+            if key == "library" and not hub.independent:
+                continue
+            path = hub.roots[key] / name
+            info = identity(path)
+            if not info:
+                continue
+            entry = path / "SKILL.md"
+            stamp.append([key, info, entry.stat().st_mtime_ns if entry.is_file() else None])
+            if key not in CLIENTS:
+                continue
+            if (migration and key == "cn" and not hub.independent) or (key in CLIENTS and points_to(path, master / name)):
+                destinations.append(key)
+        rows.append({"name":name, "clients":destinations, "stamp":stamp})
+    return rows
+
+
+def plan(hub, op, names=None, destination=None):
+    """生成迁移或删除清单，删除范围限定为当前视图，避免跨客户端误删。"""
+    skipped = []
+    if op == "migrate":
+        destination=check_library(hub.home, destination or hub.library,hub.roots)
+        if destination == hub.master or destination.is_relative_to(hub.master) or hub.master.is_relative_to(destination):
+            raise ValueError("请选择与现有主库互不包含的其他目录。")
+        if hub.independent:
+            check_library(hub.home,hub.library,hub.roots)
+        else:
+            safe_path(hub.home,hub.cn)
+        # 首次启用跳过国内版忽略项，保留其原有来源、联接和拟用目录中已有的副本。
+        names = []
+        # 未安装国内版时允许从空库开始，不自动创建任何客户端的技能目录。
+        source_missing = not hub.independent and not identity(hub.cn)
+        for p in (() if source_missing else hub.master.iterdir()):
+            if p.name.startswith("."):
+                continue
+            if not hub.independent and hub.skips("cn",p.name):
+                skipped.append(p.name)
+            elif p.is_dir() and (p/"SKILL.md").is_file():
+                names.append(p.name)
+        names.sort()
+        skipped.sort()
+        for name in names:
+            if skill_name(hub.master/name)!=valid(name) or (hub.independent and linked(hub.master/name)):
+                raise ValueError(f"请核对主库技能名称和来源：{name}")
+        check_destination(destination,names,skipped)
+    elif op == "remove":
+        if hub.source_view and not hub.independent:
+            raise ValueError("国内版仍提供主库文件，请先启用公共库再单独移除国内版技能。")
+        if not isinstance(names,list) or not names or any(not isinstance(n,str) for n in names):
+            raise ValueError("请选择要删除的技能。")
+        scan = hub.scan()
+        if any(name not in scan or not (hub.dest/name/"SKILL.md").is_file() for name in names):
+            raise ValueError("所选技能已不在当前目录，请刷新。")
+        names = sorted(set(names))
+    else:
+        raise ValueError("无效的主库操作。")
+    rows = inventory(hub, names, op == "migrate")
+    if op == "remove" and hub.target != "library":
+        for row in rows:
+            row["clients"] = [hub.target]
+    signature = hashlib.sha256(json.dumps([op,hub.target,str(hub.master),str(destination),rows,skipped],sort_keys=True).encode()).hexdigest()
+    counts = Counter(CLIENTS[k][0] for row in rows for k in row["clients"])
+    return {"signature":signature, "counts":dict(counts), "names":names, "rows":rows, "skipped":skipped,
+            "external":sum(linked(hub.master/name) for name in names) if op=="migrate" else 0}
+
+
+def prepare_item(hub, folder, key, name):
+    """为指定受管目录建立备份和暂存位置，在移动前记录目录自身编号。"""
+    item = {"root":key,"name":name}
+    active, backup, staged = hub.paths(folder,item)
+    for parent in (backup.parent,staged.parent):
+        safe_path(hub.library if key=="library" else hub.home,parent)
+        parent.mkdir(parents=True,exist_ok=True)
+    item["before"] = identity(active)
+    return item, staged
+
+
+def publish(hub, folder, record, items):
+    """先持久化完整恢复信息，再按顺序移动目录，始终保留原文件或原联接。"""
+    for item in items:
+        active, old, new = hub.paths(folder,item)
+        item["after"] = identity(new)
+        if identity(active) != item["before"] or identity(old):
+            raise RuntimeError(f"目录在准备期间发生变化：{active}")
+    record["items"].extend(items)
+    hub.save(folder,record)
+    for item in items:
+        active, old, new = hub.paths(folder,item)
+        if identity(active) != item["before"]:
+            raise RuntimeError(f"目录在提交期间发生变化：{active}")
+        if item["before"]:
+            active.rename(old)
+        if item["after"]:
+            new.rename(active)
+
+
+def migrate(hub, folder, record, preview, destination):
+    """先跨盘核对完整包，再将已共享客户端和主库设置作为一个批次切换。"""
+    seed_library(hub.master,destination,preview["names"],skipped=preview["skipped"])
+    if plan(hub,"migrate",destination=destination)["signature"] != preview["signature"]:
+        raise RuntimeError("复制期间共享关系发生变化，请重新预览。")
+    store,staged=prepare_item(hub,folder,"store","active")
+    staged.mkdir()
+    (staged/"location.txt").write_text(str(destination),encoding="utf8")
+    items = []
+    for row in preview["rows"]:
+        name = row["name"]
+        expected = {key:info for key,info,_ in row["stamp"]}
+        for key in row["clients"]:
+            item, new = prepare_item(hub,folder,key,name)
+            if item["before"] != expected[key]:
+                raise RuntimeError(f"共享目录已变化：{name}")
+            stage_share(destination/name,new)
+            items.append(item)
+    publish(hub,folder,record,items+[store])
+    for item in items:
+        name = item["name"]
+        root = hub.roots[item["root"]]/name
+        if not points_to(root,destination/name) or not (root/"SKILL.md").samefile(destination/name/"SKILL.md"):
+            raise RuntimeError(f"迁移后核验失败：{name}")
+
+
+def remove(hub, folder, record, preview):
+    """客户端删除只归档该端条目。主库删除先收回已共享联接，再归档整包。"""
+    items = []
+    for row in preview["rows"]:
+        keys = list(row["clients"])
+        if hub.target == "library":
+            keys.append("library")
+        expected = {key:info for key,info,_ in row["stamp"]}
+        for key in keys:
+            item,_ = prepare_item(hub,folder,key,row["name"])
+            if not item["before"] or item["before"] != expected[key]:
+                raise ValueError("删除目标已变化，请重新选择。")
+            items.append(item)
+    publish(hub,folder,record,items)
+    for item in items:
+        active,backup,_ = hub.paths(folder,item)
+        if identity(active) or identity(backup) != item["before"]:
+            raise RuntimeError(f"归档核验失败：{item['name']}")
+
+
+def execute(hub, op, names, signature, destination=None):
+    """在独占锁内重新确认变更范围，异常时复用原有逆序恢复逻辑。"""
+    with hub.lock():
+        latest = hub.latest()
+        if latest and latest[1]["status"] != "done":
+            raise ValueError("请先在操作历史恢复未完成的批次。")
+        preview = plan(hub,op,names,destination)
+        if not signature or preview["signature"] != signature:
+            raise ValueError("变更范围已更新，请刷新并重新预览。")
+        count = len(preview["names"])
+        title = "迁移至独立主库" if op=="migrate" else (
+            "从独立主库删除" if hub.target=="library" else "从 "+CLIENTS[hub.target][0]+" 移除")
+        folder = hub.batch()
+        record = {"title":f"{title} · {count} 项","kind":op,"status":"pending","items":[]}
+        if hub.independent and op=="remove":
+            record["library"]=str(hub.library)
+        hub.save(folder,record)
+        try:
+            if op=="migrate":
+                migrate(hub,folder,record,preview,destination or hub.library)
+            else:
+                remove(hub,folder,record,preview)
+            record["status"]="done"
+            hub.save(folder,record)
+        except Exception:
+            hub.restore(folder,record)
+            raise
+        return {"message":record["title"]+"，已核验，可在操作历史回滚。"}
