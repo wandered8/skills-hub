@@ -2,16 +2,16 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="session" content="__SESSION__"><title>Skill Hub · 技能管理</title>
+<meta name="session" content="__SESSION__"><meta name="version" content="__VERSION__"><title>Skill Hub · 技能管理</title>
 <link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/editor.css">
 <script src="/app.js" defer></script><script src="/editor.js" defer></script><script src="/library.js" defer></script>
-<script src="/transfer.js" defer></script>
+<script src="/transfer.js" defer></script><script src="/update.js" defer></script>
 </head>
 <body>
 <header><div class="wrap top">
 <div class="brand"><svg width="34" height="34" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#5045df"/><path d="M7 23l11 6 11-6M7 18l11 6 11-6" stroke="white" stroke-width="2" fill="none" stroke-linejoin="round"/><path d="M6 13l12-6 12 6-12 6Z" fill="white"/></svg>Skill Hub</div>
 <nav><button id="library" class="active"><i data-i="grid"></i>技能管理</button><button id="prompts"><i data-i="book"></i>全局提示词</button><button id="logs"><i data-i="history"></i>操作历史</button></nav>
-<div class="service"><span id="live">连接中</span><button id="restart" title="重新加载本机服务" disabled>重启服务</button><button id="stop" title="停止本机服务" aria-label="停止本机服务"><i data-i="power"></i></button></div>
+<div class="service"><span id="live">连接中</span><button id="checkUpdate" title="检查 GitHub 发布的新版本" disabled>检查更新</button><button id="restart" title="重新加载本机服务" disabled>重启服务</button><button id="stop" title="停止本机服务" aria-label="停止本机服务"><i data-i="power"></i></button></div>
 </div></header>
 <main class="wrap">
 <div id="warning" hidden role="alert"></div>

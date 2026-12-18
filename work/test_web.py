@@ -102,5 +102,31 @@ class BrowserApi(unittest.TestCase):
             self.post("choose",{"revision":self.revision,"name":"alpha"},400)
         self.assertFalse(self.h.history.exists())
 
+    def test_update_routes(self):
+        with patch.object(server,"check_update",return_value={"current":"1.2.0","version":"1.3.0","hasUpdate":True}):
+            self.assertEqual(self.post("update/check")["version"],"1.3.0")
+        with patch.object(server,"prepare_update",return_value=({"ticket":"t","version":"1.3.0"},{"ticket":"t"})):
+            self.assertEqual(self.post("update/prepare")["ticket"],"t")
+        with patch.object(server,"apply_update",return_value={"message":"已更新到 v1.3.0，服务正在重启。"}):
+            result=self.post("update/apply",{"ticket":"t","version":"1.3.0"})
+            self.assertIn("已更新",result["message"])
+        self.assertTrue(self.server.closing)
+        self.assertTrue(self.server.restart)
+
+    def test_update_blocked_in_preview(self):
+        self.server.preview=True
+        self.post("update/check",code=403)
+        self.assertFalse(self.server.closing)
+
+    def test_update_blocked_by_pending_batch(self):
+        self.h.history.mkdir(parents=True, exist_ok=True)
+        folder=self.h.batch()
+        self.h.save(folder,{"title":"未完成","status":"pending","items":[]})
+        with patch.object(server,"apply_update",return_value={"message":"ok"}) as mocked:
+            body=self.post("update/apply",{"ticket":"t","version":"1.3.0"},400)
+            self.assertIn("恢复",body["error"])
+        self.assertFalse(self.server.closing)
+        mocked.assert_not_called()
+
 if __name__=="__main__":
     unittest.main(verbosity=2)

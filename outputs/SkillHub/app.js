@@ -49,6 +49,8 @@ const hints=['','目标专用目录尚未接入。分发后将直接读取主库
 let rows=[],historyRows=[],revision='',selected='',filter=0,page=1,busy=false,preview=false,noticeTimer;
 const limit=8;
 const token=document.querySelector('meta[name=session]').content;
+// 当前页面版本，用于确认正在运行的服务与磁盘程序一致。
+const VERSION=document.querySelector('meta[name=version]').content;
 function group(name) {
   return name.startsWith('ecode-')?'e-code':name.startsWith('dingtalk-')?'钉钉':name.startsWith('ecology9-')?'Ecology 9 旧版':name.includes('e10')?'E10':name.includes('e9')?'E9':'其他';
 }
@@ -90,6 +92,7 @@ async function refresh(next=target){
   target=next;
   preview=data.preview;
   $('restart').disabled=preview;
+  $('checkUpdate').disabled=preview;
   states=pendingLibrary()?['全部技能','待复制','同名待核验','仅拟用目录']:
     ['全部技能','待分发','待替换',target==='intl'&&!independent?'仅国际版':'本端独有','已共享'];
   renderStorage(data);
@@ -252,7 +255,7 @@ document.addEventListener('keydown',e=>{if(e.key==='/'&&!$('confirm').open&&!$('
 // 新静态页面可能先于旧进程更新，禁止把新目标发给只识别国际版的旧服务。
 window.addEventListener('DOMContentLoaded',()=>run(async()=>{
   const info=await (await fetch('/health')).json();
-  if(info.app!=='skillhub-local-v7'){
+  if(info.app!=='skillhub-local-v8'||info.version!==VERSION){
     connection('需要更新服务',false);
     document.querySelectorAll('button:not(#stop),select,input').forEach(el=>el.disabled=true);
     warning('旧版服务仍在运行。请双击 Skill Hub 快捷方式或 Skill Hub.pyw 切换到新版，随后使用新打开的页面。');

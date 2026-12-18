@@ -6,7 +6,7 @@
 
 在一个**公共技能库**中维护完整技能包，再通过 Windows 目录联接（Junction）按需共享给多个客户端；支持整包更新、按客户端忽略比对、选择性共享/收录、批量回滚，以及用户级全局提示词的统一编辑与回滚。程序只在本机回环地址运行，数据全部保存在本机。
 
-> 当前协议版本：`skillhub-local-v7`；仅支持 Windows。
+> 当前版本：`v1.2.0`（协议版本 `skillhub-local-v8`）；仅支持 Windows。
 
 ## 功能特性
 
@@ -17,6 +17,7 @@
 - **按客户端忽略比对**：忽略项退出比对和"全部对齐"，不删除文件、不断开联接。
 - **本端独有技能**：可选择"加入公共库"（收录并改为共享联接）或仅复制一次给指定客户端。
 - **全局提示词**：统一编辑 5 个客户端的用户级提示词，支持多端同步保存、原配置保护与冲突校验。
+- **在线检查更新**：页面右上角"检查更新"向 GitHub Releases 查询新版本；下载发行包后核对 SHA-256、固定文件清单与版本号，再替换程序文件并自动重启，只动程序文件，不改公共技能库、客户端目录和操作历史。
 - **安全边界**：服务只监听 `127.0.0.1:18761`，页面请求需携带会话令牌，后端校验 Host / Origin / 请求类型；不递归清空联接内文件，不跟随包内链接。
 
 ## 支持的客户端
@@ -40,7 +41,7 @@
 1. 从 [Releases](https://github.com/wandered8/skills-hub/releases/latest) 下载 `SkillHub-Windows.zip`（仓库内同步保留一份：[`outputs/SkillHub-Windows.zip`](outputs/SkillHub-Windows.zip)），完整解压到本机固定文件夹，保留整个 `SkillHub` 目录，请勿从压缩包内直接运行。
 2. 环境要求：Windows + 完整版 CPython（含 Tcl/Tk、`python.exe`、`pythonw.exe`），最低 3.13（已验证 3.14）。无需安装第三方 Python 包。
 3. 双击 `Skill Hub.pyw`，默认浏览器会打开 <http://127.0.0.1:18761/>。若文件被编辑器打开，可右键用 `pythonw.exe` 打开，或使用备用入口 `启动技能管理.cmd`。
-4. 关闭标签页后服务继续运行；右上角"重启服务"会重新加载程序并刷新页面，电源按钮停止服务。程序不会自行设置开机启动。
+4. 关闭标签页后服务继续运行；右上角"重启服务"会重新加载程序并刷新页面，电源按钮停止服务。"检查更新"可在页面内下载并升级到 GitHub 上的新版本，更新完成后自动重启并刷新。程序不会自行设置开机启动。
 
 更完整的操作说明见 [`outputs/SkillHub/使用说明.md`](outputs/SkillHub/使用说明.md)。
 
@@ -67,15 +68,16 @@ outputs/
     library.py               启用/更换公共库、删除范围预览、暂存与批次提交
     transfer.py              目标选择、同名冲突、整包指纹、一次复制或收录共享
     prompts.py               用户级提示词读写、版本摘要、原配置保护与回滚
+    update.py                检查 GitHub 发布、下载校验、替换程序文件与失败还原
     index.html / app.js      页面入口、状态、搜索筛选、分页、预览确认、操作历史、服务控制
-    library.js / transfer.js / editor.js   公共库与忽略、按需同步、全局提示词编辑
+    library.js / transfer.js / editor.js / update.js   公共库与忽略、按需同步、全局提示词编辑、检查更新
     style.css / editor.css   页面布局与样式
     使用说明.md              用户操作指南
     Skill Hub.pyw            无控制台启动入口
     启动技能管理.cmd          兼容启动入口
-  SkillHub-Windows.zip       发行包（仅含 SkillHub 目录下 16 个程序文件）
+  SkillHub-Windows.zip       发行包（仅含 SkillHub 目录下 18 个程序文件）
 work/
-  test_*.py                  单元测试（文件与业务逻辑、服务交接、HTTP 接口）
+  test_*.py                  单元测试（文件与业务逻辑、服务交接、HTTP 接口、检查更新）
   *_check.py                 隔离浏览器流程检查（Edge + Node.js）
   clients.cjs / library.cjs / transfer.cjs / browser.cjs   浏览器自动化脚本
   package_hub.py             按固定清单重建发行 ZIP 并做敏感信息校验
@@ -114,7 +116,7 @@ if ($LASTEXITCODE -ne 0) { throw '打包失败' }
 python -B -X utf8 work/portable_check.py
 ```
 
-`package_hub.py` 会按固定清单重建 `outputs/SkillHub-Windows.zip`，并校验包内不含个人路径或用户名。新增静态资源时需同步维护 `server.py` 的 `FILES` 与 `work/package_hub.py` 的发布清单。
+`package_hub.py` 会按 `update.py` 的固定清单 `PROGRAM_FILES` 重建 `outputs/SkillHub-Windows.zip`，并校验包内不含个人路径或用户名。新增静态资源时需同步维护 `server.py` 的 `FILES` 与 `update.py` 的 `PROGRAM_FILES`。
 
 ## 数据与回滚
 
@@ -127,6 +129,7 @@ python -B -X utf8 work/portable_check.py
 | `history/<批次>/record.json` | 恢复记录（同目录保存客户端旧目录、联接或提示词备份） |
 | `history/hub.lock` | 跨进程写锁 |
 | `<公共目录>/.skillhub/<批次>` | 公共包同盘暂存与归档 |
+| `update/stage-*`、`update/backup-*` | 自更新暂存与替换前的程序文件备份 |
 
 备份可能包含明文提示词，请勿公开分享历史目录或提示词内容。
 
@@ -134,5 +137,6 @@ python -B -X utf8 work/portable_check.py
 
 - 仅支持 Windows，依赖 `_winapi.CreateJunction`、`Path.is_junction`、`msvcrt.locking`、固定盘检查与无窗口启动参数。
 - 文件夹选择框依赖 Tcl/Tk；启动所用的 Python 缺少 Tcl/Tk 时程序仍可启动和管理已有目录，但无法选择新文件夹。
+- 检查更新需要能访问 `api.github.com` 与 GitHub 下载地址；离线时仅提示失败，不影响本地功能；程序目录需可写。
 - 不支持 macOS / Linux、网络盘、自定义客户端路径或多人远程访问。
 - 目录联接写入测试目前使用替身，缺少真实 NTFS 联接创建、切换和中断恢复的独立端到端测试。

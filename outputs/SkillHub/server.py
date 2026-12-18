@@ -19,15 +19,19 @@ from library import plan, execute
 from storage import check_library
 from transfer import choices, preview_transfer, transfer
 from prompts import listing, legacy, save_prompts
+from update import check as check_update, prepare as prepare_update, apply as apply_update
 
 # 固定回环地址只供当前电脑的浏览器访问，不在局域网公开。
 HOST, PORT = "127.0.0.1", 18761
 # 启动器通过协议版本判断是否复用服务，避免新版网页操作旧服务。
-APP_ID = "skillhub-local-v7"
+APP_ID = "skillhub-local-v8"
+# 程序版本号，与 GitHub Release 标签对应，用于前端展示和检查更新。
+VERSION = "1.2.0"
 BASE = Path(__file__).resolve().parent
 FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
          "/transfer.js": ("transfer.js","text/javascript"),
          "/library.js": ("library.js","text/javascript"),
+         "/update.js": ("update.js","text/javascript"),
          "/editor.js": ("editor.js", "text/javascript"), "/editor.css": ("editor.css", "text/css"),
          "/style.css": ("style.css", "text/css")}
 
@@ -90,6 +94,7 @@ class Manager:
         self.hub = hub
         self.pending = None
         self.proposal = None
+        self.update_pending = None
 
     def pending_library(self):
         """对比拟用目录与国内版的技能名称，预览不创建目录，也不判定同名包内容一致。"""
@@ -213,6 +218,22 @@ class Manager:
                 "destination":str(destination or self.hub.dest),"external":info["external"],
                 "fromPath":str(self.hub.master)}
 
+    def update_action(self, route, data):
+        """检查 GitHub 发布并下载校验、替换程序文件；替换成功后由服务重启生效。"""
+        if route == "/api/update/check":
+            return check_update(VERSION)
+        if route == "/api/update/prepare":
+            self.update_pending = None
+            public, self.update_pending = prepare_update(self.hub.home, VERSION)
+            return public
+        if route == "/api/update/apply":
+            pending, self.update_pending = self.update_pending, None
+            latest = self.hub.latest()
+            if latest and latest[1]["status"] != "done":
+                raise ValueError("请先在操作历史恢复未完成的批次，再更新程序。")
+            return apply_update(self.hub.home, BASE, pending, data.get("ticket"), data.get("version"))
+        raise ValueError("未知操作。")
+
     def action(self, route, data):
         """执行已经预览的操作，不接受浏览器提供的文件路径或命令。"""
         target=data.get("target","intl") if route in (
@@ -220,6 +241,8 @@ class Manager:
         if target=="auto" and route=="/api/list":
             target="library"
         self.hub=Hub(self.hub.home,target)
+        if route.startswith("/api/update/"):
+            return self.update_action(route, data)
         if route=="/api/execute":
             proposal,self.proposal=self.proposal,None
             if not proposal or proposal[0]!=data.get("ticket") or time.monotonic()-proposal[1]>900 or proposal[2]!=target:
@@ -324,7 +347,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Host") != self.server.host:
             return self.send({},403)
         if self.path == "/health":
-            return self.send({"app":APP_ID,"instance":self.server.instance})
+            return self.send({"app":APP_ID,"version":VERSION,"instance":self.server.instance})
         if self.path == "/favicon.ico":
             return self.send(b"",204)
         if self.path not in FILES:
@@ -332,7 +355,7 @@ class Handler(BaseHTTPRequestHandler):
         file, mime = FILES[self.path]
         content = (BASE / file).read_bytes()
         if self.path == "/":
-            content = content.replace(b"__SESSION__", self.server.token.encode())
+            content = content.replace(b"__SESSION__", self.server.token.encode()).replace(b"__VERSION__", VERSION.encode())
         self.send(content, mime=mime)
 
     def do_POST(self):
@@ -349,6 +372,7 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             if not isinstance(data,dict):
                 return self.send({},400)
+            restarting = False
             if not srv.guard.acquire(False):
                 return self.send({"error":"有操作正在执行，请稍后重试。"},409)
             try:
@@ -369,8 +393,19 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send({"error":"当前为只读预览，请启动本机管理服务。"},403)
                 result = srv.manager.action(self.path, data)
                 result["preview"] = srv.preview
+                if self.path == "/api/update/apply":
+                    # 程序文件已替换，发送结果后退出，由 main() 启动新版本进程。
+                    srv.restart = True
+                    srv.closing = True
+                    restarting = True
             finally:
                 srv.guard.release()
+            if restarting:
+                try:
+                    self.send(result)
+                finally:
+                    threading.Thread(target=srv.shutdown, daemon=True).start()
+                return
             self.send(result)
         except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
             self.send({"error":str(exc)},400)
@@ -379,7 +414,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def existing_service(port):
-    """复用同版本服务。仅对提供本站页面的旧版实例请求正常退出，繁忙时不打断操作。"""
+    """复用同版本服务。旧协议或不同版本请求正常退出，繁忙时不打断操作。"""
     def request(path, token=None):
         conn = http.client.HTTPConnection(HOST, port, timeout=3)
         try:
@@ -394,10 +429,12 @@ def existing_service(port):
             return response.read(65536)
         finally:
             conn.close()
-    app = json.loads(request("/health")).get("app")
-    if app == APP_ID:
+    health = json.loads(request("/health"))
+    app, version = health.get("app"), health.get("version")
+    if app == APP_ID and version == VERSION:
         return True
-    if app not in ("skillhub-local-v1","skillhub-local-v2","skillhub-local-v3","skillhub-local-v4","skillhub-local-v5","skillhub-local-v6"):
+    # 旧协议或同协议旧版本（磁盘文件已更新但旧进程仍在运行）都需要交接退出。
+    if app != APP_ID and app not in ("skillhub-local-v1","skillhub-local-v2","skillhub-local-v3","skillhub-local-v4","skillhub-local-v5","skillhub-local-v6","skillhub-local-v7"):
         raise ValueError("未知本机服务。")
     page = request("/")
     match = re.search(rb'<meta name="session" content="([0-9a-f]{64})">', page)
