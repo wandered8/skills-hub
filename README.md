@@ -1,5 +1,7 @@
 # Skill Hub
 
+<img src="assets/icon.png" width="96" height="96" alt="Skill Hub 图标">
+
 本地管理多个 Agent 公共技能（Skill）的 Windows 浏览器工具。
 
 在一个**公共技能库**中维护完整技能包，再通过 Windows 目录联接（Junction）按需共享给多个客户端；支持整包更新、按客户端忽略比对、选择性共享/收录、批量回滚，以及用户级全局提示词的统一编辑与回滚。程序只在本机回环地址运行，数据全部保存在本机。
@@ -34,7 +36,7 @@
 
 ### 方式一：使用发行版（推荐给普通用户）
 
-1. 从本仓库下载 [`outputs/SkillHub-Windows.zip`](outputs/SkillHub-Windows.zip)，完整解压到本机固定文件夹，保留整个 `SkillHub` 目录，请勿从压缩包内直接运行。
+1. 从 [Releases](https://github.com/wandered8/skills-hub/releases/latest) 下载 `SkillHub-Windows.zip`（仓库内同步保留一份：[`outputs/SkillHub-Windows.zip`](outputs/SkillHub-Windows.zip)），完整解压到本机固定文件夹，保留整个 `SkillHub` 目录，请勿从压缩包内直接运行。
 2. 环境要求：Windows + 完整版 CPython（含 Tcl/Tk、`python.exe`、`pythonw.exe`），最低 3.13（已验证 3.14）。无需安装第三方 Python 包。
 3. 双击 `Skill Hub.pyw`，默认浏览器会打开 <http://127.0.0.1:18761/>。若文件被编辑器打开，可右键用 `pythonw.exe` 打开，或使用备用入口 `启动技能管理.cmd`。
 4. 关闭标签页后服务继续运行；右上角"重启服务"会重新加载程序并刷新页面，电源按钮停止服务。程序不会自行设置开机启动。
