@@ -14,7 +14,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from hub import Hub, CLIENTS, manifest, identity, linked, skill_name, valid
+from hub import Hub, CLIENTS, manifest, identity, linked, skill_name, valid, client_ready
 from library import plan, execute
 from storage import check_library
 from transfer import choices, preview_transfer, transfer
@@ -23,7 +23,7 @@ from prompts import listing, legacy, save_prompts
 # 固定回环地址只供当前电脑的浏览器访问，不在局域网公开。
 HOST, PORT = "127.0.0.1", 18761
 # 启动器通过协议版本判断是否复用服务，避免新版网页操作旧服务。
-APP_ID = "skillhub-local-v6"
+APP_ID = "skillhub-local-v7"
 BASE = Path(__file__).resolve().parent
 FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
          "/transfer.js": ("transfer.js","text/javascript"),
@@ -36,14 +36,21 @@ def choose_folder(library=False):
     """在独立进程调起 Windows 文件夹选择框，网页不能自行指定任意磁盘路径。"""
     python = Path(sys.executable).with_name("python.exe")
     result = subprocess.run([str(python), "-B", "-X", "utf8", str(BASE / "server.py"), "--folder", "library" if library else "skill"],
-                            capture_output=True, timeout=300, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+                            capture_output=True, timeout=300, creationflags=subprocess.CREATE_NO_WINDOW)
+    if result.returncode != 0:
+        lines = result.stderr.decode("utf-8", "replace").strip().splitlines()
+        message = lines[-1] if lines and "缺少组件" in lines[-1] else ""
+        raise RuntimeError(message or "无法打开文件夹选择框，请确认启动 Skill Hub 的 Python 包含 Tcl/Tk。")
     return result.stdout.decode("utf-8").strip()
 
 
 def select_native():
     """仅在用户点击导入后显示本机文件夹选择器。"""
-    import tkinter as tk
-    from tkinter import filedialog
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+    except ImportError as exc:
+        raise ImportError("缺少组件 tkinter") from exc
     root = tk.Tk()
     root.withdraw()
     root.attributes("-topmost", True)
@@ -142,6 +149,8 @@ class Manager:
                              intl="主库联接" if status=="已共享" and not self.hub.source_view else origin(b),
                              **metadata(root)))
         return {"rows": rows, "revision": revision, "history": self.history(),
+                # 客户端清单随本机初始化状态返回，前端只展示已存在的平台。
+                "clients":[{"id":key,"label":CLIENTS[key][0],"ready":client_ready(self.hub.home,key)} for key in CLIENTS],
                 "noSource":not self.hub.independent and not identity(self.hub.cn),
                 "ignored":self.hub.ignored.get(self.hub.comparison_client,[]),
                 "independent":self.hub.independent, "library":str(self.hub.library), "target":self.hub.target,
@@ -388,7 +397,7 @@ def existing_service(port):
     app = json.loads(request("/health")).get("app")
     if app == APP_ID:
         return True
-    if app not in ("skillhub-local-v1","skillhub-local-v2","skillhub-local-v3","skillhub-local-v4","skillhub-local-v5"):
+    if app not in ("skillhub-local-v1","skillhub-local-v2","skillhub-local-v3","skillhub-local-v4","skillhub-local-v5","skillhub-local-v6"):
         raise ValueError("未知本机服务。")
     page = request("/")
     match = re.search(rb'<meta name="session" content="([0-9a-f]{64})">', page)
@@ -424,7 +433,11 @@ def restart_background():
 def main():
     """启动本机服务，重复启动时复用已运行的实例。"""
     if "--folder" in sys.argv:
-        select_native()
+        try:
+            select_native()
+        except ImportError:
+            print("缺少组件 tkinter，无法打开文件夹选择框。请使用包含 Tcl/Tk 的完整版 Python 启动 Skill Hub。", file=sys.stderr)
+            raise SystemExit(1)
         return
     if "--check" in sys.argv:
         print("Skills:",len(Manager(Hub(target="library")).view()["rows"]))

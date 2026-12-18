@@ -40,7 +40,9 @@ function renderStorage(data){
 function skillRow(r){
   const master=sourceView(),enabled=r.status!=='仅拟用目录';
   const check='<input type="checkbox" aria-label="选择 '+esc(r.name)+'" value="'+esc(r.name)+'" '+(checked.has(r.name)?'checked ':'')+(enabled&&!preview?'':'disabled')+'>';
-  const first=master&&!pendingLibrary()?r.consumers.length+(domesticSource()?' / 4 个其他客户端':' / 5 个客户端'):esc(r.cn||'—');
+  const ready=readyPlatforms().length;
+  const peers=domesticSource()?Math.max(0,ready-1):ready;
+  const first=master&&!pendingLibrary()?r.consumers.length+' / '+peers+(domesticSource()?' 个其他客户端':' 个客户端'):esc(r.cn||'—');
   const second=master&&!pendingLibrary()?esc(r.date):esc(r.intl||'—');
   const quick=canSend(r)&&!master?'<button class="inlineSync" data-send="'+esc(r.name)+'" '+(preview?'disabled':'')+'>同步</button>':icon('right',15);
   return '<tr data-key="'+esc(r.name)+'" class="'+(selected===r.name?'current':'')+'"><td><div class="rowtitle">'+check+'<button class="skill" title="'+esc(r.name)+'">'+glyph(r.name)+'<span>'+esc(r.name)+'</span></button></div></td><td>'+first+'</td><td>'+second+'</td><td>'+pill(r.status)+'</td><td>'+quick+'</td></tr>';
@@ -51,7 +53,7 @@ function skillSources(r,idx){
     return route('WorkBuddy 国内版',r.cn,'folder')+route('拟用公共目录',r.intl,'folder')+'<div class="note">'+tip[idx]+'</div>';
   }
   const master=sourceView();
-  const locations=master?Object.keys(labels).filter(k=>k!=='library'&&k!==target).map(k=>route(labels[k],r.consumers.includes(k)?'已共享':'未连接','link')).join(''):
+  const locations=master?readyPlatforms().filter(c=>c.id!==target).map(c=>route(c.label,r.consumers.includes(c.id)?'已共享':'未连接','link')).join(''):
     route(independent?'公共库':'WorkBuddy 国内版',r.cn,'folder')+route(labels[target],r.intl,'globe');
   const tip=master?'整包更新会应用到所有已共享的客户端。独立副本保持原样。':r.status==='本端独有'?'主库未收录此项。可选择其他客户端同步，全部对齐会保留此项。':hints[idx].replace('国内版主库',independent?'公共库':'国内版主库');
   const remove=!domesticSource()&&(master||r.intl)?'<button class="remove" id="remove" '+(preview?'disabled':'')+'>'+(master?'从公共库删除':'从此客户端移除')+'</button>':'';

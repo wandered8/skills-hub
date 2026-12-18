@@ -40,6 +40,16 @@ class Portable(unittest.TestCase):
         self.assertEqual(note.read_text(),'keep')
         self.assertFalse(self.app.hub.store.exists())
 
+    def test_client_platforms_follow_local_dirs(self):
+        data=self.call('/api/list',dict(target='auto'))
+        self.assertEqual([c['id'] for c in data['clients']],['cn','intl','opencode','dsh','agy'])
+        self.assertFalse(any(c['ready'] for c in data['clients']))
+        self.assertFalse(any(c['ready'] for c in self.call('/api/prompts',{})['clients']))
+        (self.home/'.config/opencode/skills').mkdir(parents=True)
+        data=self.call('/api/list',dict(target='auto'))
+        self.assertEqual([c['id'] for c in data['clients'] if c['ready']],['opencode'])
+        self.assertEqual([c['id'] for c in self.call('/api/prompts',{})['clients'] if c['ready']],['opencode'])
+
     def test_initialized_location(self):
         store=self.app.hub.store/'active'
         store.mkdir(parents=True)

@@ -33,6 +33,18 @@ def safe_path(home, path):
             raise ValueError(f"拒绝操作重定向或多重链接路径：{current}")
 
 
+def client_ready(home, key):
+    """判断客户端技能目录是否已初始化，仅用于动态展示可处理的平台，不创建目录。"""
+    if key not in CLIENTS:
+        raise ValueError("不支持的客户端。")
+    root = home / CLIENTS[key][1] / "skills"
+    try:
+        safe_path(home, root)
+        return root.is_dir()
+    except (ValueError, OSError):
+        return False
+
+
 def valid(name):
     """阻止路径穿越、保留设备名及不明确的 Windows 文件名。"""
     if not NAME.fullmatch(name) or name.endswith(".") or os.path.isreserved(name):

@@ -47,11 +47,21 @@ def read_prompt(home, key):
     return path, raw, config, text
 
 
+def prompt_ready(home, key):
+    """判断客户端提示词目录是否已初始化，仅用于动态展示，不创建目录。"""
+    try:
+        location(home, key)
+    except (ValueError, OSError):
+        return False
+    return True
+
+
 def listing(hub):
     """独立展示每个客户端的生效文件和可编辑状态，旧版 OpenCode 仅供显式导入。"""
     rows = []
     for key, (label, _, _) in CLIENTS.items():
-        item = dict(id=key, label=label, limit=WB_LIMIT if key in ("cn","intl") else None)
+        item = dict(id=key, label=label, limit=WB_LIMIT if key in ("cn","intl") else None,
+                    ready=prompt_ready(hub.home, key))
         try:
             path, _, config, text = read_prompt(hub.home, key)
             source = "~/" + path.relative_to(hub.home).as_posix()

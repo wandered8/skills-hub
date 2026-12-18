@@ -11,11 +11,10 @@ def launch():
     try:
         if sys.version_info < (3, 13):
             raise RuntimeError("请安装 Windows 版 Python 3.14，并使用新版本打开此文件。")
-        import tkinter
         import server
         server.main()
     except ImportError as exc:
-        ctypes.windll.user32.MessageBoxW(None, f"缺少组件 {exc.name}。请完整解压程序，并确认 Python 包含 Tcl/Tk。", "Skill Hub", 16)
+        ctypes.windll.user32.MessageBoxW(None, f"缺少组件 {exc.name}。请完整解压程序后重试。", "Skill Hub", 16)
     except (OSError, ValueError, RuntimeError) as exc:
         ctypes.windll.user32.MessageBoxW(None, str(exc), "Skill Hub 启动失败", 16)
 

@@ -42,6 +42,11 @@ class Clients(unittest.TestCase):
             self.assertEqual((self.h.roots[key]/"alpha/data").read_text(),"old")
         self.assertFalse((self.root/".codex").exists())
 
+    def test_ready_platforms(self):
+        data=self.api("/api/list",dict(target="auto"))
+        self.assertTrue(all(c["ready"] for c in data["clients"]))
+        self.assertTrue(all(c["ready"] for c in self.api("/api/prompts",{})["clients"]))
+
     def test_target_mismatch(self):
         rev=self.api("/api/list",{"target":"dsh"})["revision"]
         with self.assertRaises(ValueError):

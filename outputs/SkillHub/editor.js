@@ -11,6 +11,9 @@ const recipients=()=>[...$('recipients').querySelectorAll('input:checked')].map(
 async function loadPrompts(){
   const data=await api('prompts');
   clients=data.clients;preview=data.preview;
+  // 只展示本机已初始化用户目录的客户端，当前目标不存在时切到第一个可用项。
+  const ready=clients.filter(c=>c.ready);
+  if(!ready.some(c=>c.id===currentId))currentId=ready[0]?.id||'';
   $('catalog').hidden=true;$('history').hidden=true;$('promptPage').hidden=false;
   for(const tab of ['library','prompts','logs'])$(tab).classList.toggle('active',tab==='prompts');
   chooseClient(currentId);
@@ -18,7 +21,19 @@ async function loadPrompts(){
 function chooseClient(id){
   currentId=id;
   const doc=currentClient();
-  $('clients').innerHTML=clients.map(c=>'<button data-key="'+c.id+'" class="'+(c.id===id?'chosen':'')+'" aria-pressed="'+(c.id===id)+'"><span class="icon '+({cn:'violet',intl:'blue',opencode:'cyan',dsh:'blue',agy:'green'})[c.id]+'">'+icon(({cn:'box',intl:'globe',opencode:'terminal',dsh:'code',agy:'send'})[c.id])+'</span><span>'+esc(c.label)+'<small>'+(c.error?'暂不可用':!c.exists?'尚未配置':c.text.length.toLocaleString()+' 字符')+'</small></span></button>').join('');
+  const ready=clients.filter(c=>c.ready);
+  $('clients').innerHTML=ready.map(c=>'<button data-key="'+c.id+'" class="'+(c.id===id?'chosen':'')+'" aria-pressed="'+(c.id===id)+'"><span class="icon '+({cn:'violet',intl:'blue',opencode:'cyan',dsh:'blue',agy:'green'})[c.id]+'">'+icon(({cn:'box',intl:'globe',opencode:'terminal',dsh:'code',agy:'send'})[c.id])+'</span><span>'+esc(c.label)+'<small>'+(c.error?'暂不可用':!c.exists?'尚未配置':c.text.length.toLocaleString()+' 字符')+'</small></span></button>').join('')||'<div class="empty">本机尚未初始化任何客户端。请先启动要使用的客户端。</div>';
+  if(!doc){
+    $('agentName').textContent='全局提示词';
+    $('legacy').hidden=true;
+    $('promptPath').textContent='';
+    $('promptHint').textContent='';
+    $('draft').value='';$('draft').disabled=true;
+    $('recipients').innerHTML='';
+    $('count').textContent='';$('dirty').textContent='';$('saveHint').textContent='';
+    $('savePrompt').disabled=true;
+    return;
+  }
   $('agentName').textContent=doc.label;
   $('legacy').hidden=id!=='opencode'||!!doc.error;
   $('promptPath').textContent=doc.path;
@@ -31,11 +46,12 @@ function chooseClient(id){
   })[id];
   $('draft').value=doc.text;
   $('draft').disabled=!!doc.error||preview;
-  $('recipients').innerHTML=clients.map(c=>'<label><input type="checkbox" value="'+c.id+'" '+(id===c.id&&!c.error?'checked ':'')+(c.error||preview?'disabled':'')+'>'+esc(c.label)+'</label>').join('');
+  $('recipients').innerHTML=ready.map(c=>'<label><input type="checkbox" value="'+c.id+'" '+(id===c.id&&!c.error?'checked ':'')+(c.error||preview?'disabled':'')+'>'+esc(c.label)+'</label>').join('');
   validateDraft();
 }
 // 对勾选的最小输入上限做前置校验，绝不截断内容。
 function validateDraft(){
+  if(!currentClient())return;
   const text=$('draft').value,targets=recipients();
   const over=targets.some(c=>c.limit&&text.length>c.limit);
   const limited=targets.find(c=>c.limit);
