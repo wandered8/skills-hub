@@ -61,3 +61,27 @@ button.remove:hover:not(:disabled),button.destructive,button.destructive:hover:n
 .receiver.fixed{color:var(--muted);background:#f6f7fb;cursor:default}
 .receiver small.conflict,.conflict{color:#a76008;font-weight:600}
 @media(max-width:500px){td .inlineSync{padding:0 5px}td:has(.inlineSync){padding-left:0}tr:has(.inlineSync) .skill span:last-child{max-width:32vw}}
+#draft[hidden],#mdPreview[hidden],.mdHead[hidden]{display:none}
+.mdHead{display:inline-flex;gap:4px;padding:3px;margin:0 0 12px;border:1px solid #d6ddea;border-radius:9px;background:#f4f5fb}
+.mdHead button{height:28px;padding:0 12px;font-size:13px;border:0;background:transparent;color:var(--muted);font-weight:500}
+.mdHead button.chosen{background:#fff;color:#4037bf;box-shadow:0 1px 2px rgba(30,40,80,.12)}
+.markdown{min-height:280px;height:39vh;overflow:auto;border:1px solid #d6ddea;border-radius:10px;background:#fafbfe;color:#222e44;padding:17px 21px;font:14px/1.85 "Microsoft YaHei UI",system-ui,sans-serif;overflow-wrap:anywhere}
+.markdown>:first-child{margin-top:0}
+.markdown>:last-child{margin-bottom:0}
+.markdown h1,.markdown h2,.markdown h3,.markdown h4,.markdown h5,.markdown h6{margin:18px 0 8px;line-height:1.4;font-weight:600}
+.markdown h1{font-size:21px}
+.markdown h2{font-size:18px}
+.markdown h3{font-size:16px}
+.markdown h4{font-size:14px}
+.markdown h5,.markdown h6{font-size:13px}
+.markdown p{margin:8px 0}
+.markdown ul,.markdown ol{margin:8px 0;padding-left:24px}
+.markdown li{margin:4px 0}
+.markdown code{font:13px/1.6 Consolas,monospace;color:#3b3f8f;background:#eceefb;padding:1px 5px;border-radius:5px;overflow-wrap:anywhere}
+.markdown pre{margin:12px 0;padding:13px 15px;border-radius:9px;background:#f0f2fa;border:1px solid #dfe4f2;overflow:auto}
+.markdown pre code{padding:0;background:transparent;color:#222e44;font:13px/1.7 Consolas,monospace;white-space:pre}
+.markdown blockquote{margin:10px 0;padding:2px 14px;border-left:3px solid #b6b2f9;color:#5a6478}
+.markdown hr{border:0;border-top:1px solid #d6ddea;margin:16px 0}
+.markdown a{color:#4037bf}
+.markdown .dim{color:var(--muted)}
+@media(max-width:800px){.markdown{height:auto;min-height:220px}}

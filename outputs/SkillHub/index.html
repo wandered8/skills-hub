@@ -40,7 +40,9 @@
 <div class="editBody">
 <code id="promptPath"></code>
 <p id="promptHint" class="dim"></p>
-<textarea spellcheck="false" aria-label="全局提示词内容" id="draft" placeholder="输入适用于该客户端所有项目的指令…"></textarea>
+<div class="mdHead" id="mdModes" role="group" aria-label="提示词显示方式"><button id="modePreview" class="chosen" aria-pressed="true">预览</button><button id="modeEdit" aria-pressed="false">编辑</button></div>
+<div id="mdPreview" class="markdown" aria-label="提示词 Markdown 预览"></div>
+<textarea spellcheck="false" aria-label="全局提示词内容" id="draft" placeholder="输入适用于该客户端所有项目的指令…" hidden></textarea>
 <div class="pair"><span id="dirty" role="status"></span><span id="count"></span></div>
 <hr><h4>保存到</h4><div id="recipients"></div>
 <div class="pair"><span id="saveHint"></span><button id="savePrompt" class="primary">预览并保存</button></div>
