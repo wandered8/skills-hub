@@ -1,0 +1,39 @@
+name: Publish Skill Hub v1.7.0
+on:
+  push:
+    branches: ['release/v1.7.0']
+permissions:
+  contents: write
+jobs:
+  release:
+    if: github.repository == 'wandered8/skills-hub' && github.event.created && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the versioned ZIP and publish only v1.7.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: wandered8/skills-hub
+          TARGET: 4e0f1936accab457c1e56a1f74ccdfc7b3d0d6e8
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/commits/main --jq .sha)" = "$TARGET"
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GH_REPO/$TARGET/outputs/SkillHub-Windows.zip" -o SkillHub-Windows.zip
+          echo '5c4b31758eb2f1ecb782ff085964c6413034df04b6f8c43f7a386a5ce1c66a9b  SkillHub-Windows.zip' | sha256sum --check
+          cat > notes.md <<'END_NOTES'
+          ## Skill Hub v1.7.0
+          
+          - 新增分发矩阵。可一次勾选多个技能和客户端，预览新增、整包替换及跳过的明细，并按批次回滚。
+          - 分发会保留客户端的启用配置，跳过已共享、已忽略、已暂存及目录冲突项。
+          - 目录型客户端停用独立技能后保留原包，可用开关恢复。WorkBuddy 区分仅手动调用和停用。未安装技能可一次完成分发和启用。
+          - 切换主库前复核包内容和目录身份，遇到冲突时停止。切换中断后，可在操作历史恢复未完成的批次。
+          
+          ### 安装与更新
+          
+          仅支持 Windows，需 Python 3.13 或更高版本。下载 SkillHub-Windows.zip，完整解压后双击 Skill Hub.pyw。已有用户可在网页右上角点击“检查更新”。
+          
+          已通过 98 项自动化测试及隔离浏览器检查。目录联接测试使用模拟联接。
+          
+          SHA-256 `5c4b31758eb2f1ecb782ff085964c6413034df04b6f8c43f7a386a5ce1c66a9b`
+          END_NOTES
+          gh release create v1.7.0 SkillHub-Windows.zip --target "$TARGET" --latest --title "Skill Hub v1.7.0 · 分发矩阵与主库恢复" --notes-file notes.md
