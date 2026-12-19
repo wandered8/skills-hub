@@ -7,6 +7,7 @@ const canIgnore=()=>target!=='library'||pendingLibrary();
 const ignoreClient=()=>labels[pendingLibrary()?'cn':target];
 // 公共库始终可见，确认接管后才开放整包管理和跨客户端删除。
 function renderStorage(data){
+  $('openMatrix').hidden=!independent;
   const library=sourceView();
   $('catalog').querySelector('h1').textContent=target==='library'?'公共技能库':'技能库';
   $('catalog').classList.toggle('pending',pendingLibrary());
@@ -47,8 +48,7 @@ function renderStorage(data){
 function skillRow(r){
   const master=sourceView(),enabled=r.status!=='仅拟用目录';
   const check='<input type="checkbox" aria-label="选择 '+esc(r.name)+'" value="'+esc(r.name)+'" '+(checked.has(r.name)?'checked ':'')+(enabled&&!preview?'':'disabled')+'>';
-  const ready=readyPlatforms().length;
-  const peers=domesticSource()?Math.max(0,ready-1):ready;
+  const peers=readyPlatforms().filter(c=>c.id!==masterClient).length;
   const first=master&&!pendingLibrary()?r.consumers.length+' / '+peers+(domesticSource()?' 个其他客户端':' 个客户端'):esc(r.cn||'—');
   const second=master&&!pendingLibrary()?esc(r.date):esc(r.intl||'—');
   const quick=canSend(r)&&!master?'<button class="inlineSync" data-send="'+esc(r.name)+'" '+(preview?'disabled':'')+'>同步</button>':icon('right',15);
@@ -63,9 +63,9 @@ function skillSources(r,idx){
   const master=sourceView();
   const locations=master?readyPlatforms().filter(c=>c.id!==target&&c.id!==masterClient).map(c=>route(c.label,r.consumers.includes(c.id)?'已共享':'未连接','link')).join(''):
     route(independent?'公共库':'WorkBuddy 国内版',r.cn,'folder')+route(labels[target],r.intl,'globe');
-  const tip=master?'整包更新会应用到所有已共享的客户端。独立副本保持原样。':r.status==='本端独有'?'主库未收录此项。可选择其他客户端同步，全部对齐会保留此项。':hints[idx].replace('国内版主库',independent?'公共库':'国内版主库');
+  const tip=r.status==='已暂存'?'独立包已暂存，打开开关可恢复。全部对齐会跳过此项。':master?'整包更新会应用到所有已共享的客户端。独立副本保持原样。':r.status==='本端独有'?'主库未收录此项。可选择其他客户端同步，全部对齐会保留此项。':hints[idx].replace('国内版主库',independent?'公共库':'国内版主库');
   const locked=target===masterClient;
-  const remove=!domesticSource()&&!locked&&(master||r.intl)?'<button class="remove" id="remove" '+(preview?'disabled':'')+'>'+(master?'从公共库删除':'从此客户端移除')+'</button>':'';
+  const remove=r.status!=='已暂存'&&!domesticSource()&&!locked&&(master||r.intl)?'<button class="remove" id="remove" '+(preview?'disabled':'')+'>'+(master?'从公共库删除':'从此客户端移除')+'</button>':'';
   const publish=!locked&&!canSend(r)&&actionable(r)?'<button class="primary" id="share">'+icon(symbols[idx])+(idx===3?'归档此项':'分发此项')+'</button>':'';
   const send=canSend(r)?'<button class="primary" id="sendSkill" '+(preview?'disabled':'')+'>'+icon('send')+(independent&&!master?'加入公共库 / 同步':'同步到其他客户端')+'</button>':'';
   const update='<button id="update">'+icon('box')+'整包更新</button>';
@@ -81,7 +81,7 @@ function selectionState(){
   $('ignoreBatch').hidden=!checked.size||!canIgnore();
   $('ignoreBatch').textContent='忽略已选 ('+checked.size+')';
   // 待分发的条目没有本端目录，只能忽略，避免将其误提交为删除。
-  $('bulk').hidden=!checked.size||pendingLibrary()||domesticSource()||
+  $('bulk').hidden=!checked.size||pendingLibrary()||target===masterClient||domesticSource()||
     (target!=='library'&&rows.some(r=>checked.has(r.name)&&!r.intl));
   $('bulk').textContent=(target==='library'?'从公共库删除':'从本端移除')+' ('+checked.size+')';
 }
@@ -122,7 +122,7 @@ $('checkPage').onchange=e=>{
   selectionState();
 };
 function undoHint(kind){
-  const hints={transfer:'将恢复同步前的客户端目录和公共库状态，未选客户端保持原样。',migrate:'恢复原主库设置和客户端联接，复制到新目录的文件会保留。',adopt:'恢复原主库位置和客户端联接，新主库中复制或替换的内容会保留。',remove:'恢复原目录和对应联接。如果位置已经被占用，回滚会停止。',prompt:'恢复原提示词。此次新建的提示词文件也将撤销。',enable:'恢复该技能在客户端配置中的启用状态（Codex config.toml 或 WorkBuddy settings.json）。'};
+  const hints={matrix:'将整批撤回新增联接，并恢复被替换的独立副本。客户端启用配置不变。',pause:'恢复独立包之前的存放位置。',transfer:'将恢复同步前的客户端目录和公共库状态，未选客户端保持原样。',migrate:'恢复原主库设置和客户端联接，复制到新目录的文件会保留。',adopt:'恢复原主库位置和客户端联接，新主库中的同名包将恢复原状，切换时补入的包会撤回。',remove:'恢复原目录和对应联接。如果位置已经被占用，回滚会停止。',prompt:'恢复原提示词。此次新建的提示词文件也将撤销。',enable:'恢复该技能原有的启用配置，并撤回本批次新增的联接。'};
   return '<p>'+(hints[kind]||'将恢复原目录和原联接，撤回的版本保留在历史目录。')+'</p>';
 }
 // 先由服务端生成受影响清单，再用一次性凭据提交相同范围。

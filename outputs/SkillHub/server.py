@@ -14,19 +14,19 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from hub import Hub, CLIENTS, CONFIG_CLIENTS, manifest, identity, linked, skill_name, valid, client_ready, enable_map, toggle_plan, toggle_execute
+from hub import Hub, CLIENTS, CONFIG_CLIENTS, manifest, identity, linked, skill_name, valid, client_ready, enable_map, toggle_plan, toggle_execute, pause_plan, pause_execute, workbuddy_overrides
 from library import plan, execute
 from storage import check_library
-from transfer import choices, preview_transfer, transfer
+from transfer import matrix_view, matrix_plan, matrix_execute, choices, preview_transfer, transfer
 from prompts import listing, legacy, save_prompts
 from update import check as check_update, prepare as prepare_update, apply as apply_update
 
 # 固定回环地址只供当前电脑的浏览器访问，不在局域网公开。
 HOST, PORT = "127.0.0.1", 18761
 # 启动器通过协议版本判断是否复用服务，避免新版网页操作旧服务。
-APP_ID = "skillhub-local-v11"
+APP_ID = "skillhub-local-v12"
 # 程序版本号，与 GitHub Release 标签对应，用于前端展示和检查更新。
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 BASE = Path(__file__).resolve().parent
 FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
          "/transfer.js": ("transfer.js","text/javascript"),
@@ -133,7 +133,7 @@ class Manager:
         """只向页面返回恢复所需的摘要，不发送原始文件或日志。"""
         return [{"id": p.name, "title": d["title"], "status": d["status"], "kind": d.get("kind","skill"),
                  "date": datetime.strptime(p.name[:15], "%Y%m%d-%H%M%S").strftime("%Y-%m-%d %H:%M:%S"),
-                 "names": sorted({item["name"] for item in d["items"] if item["root"]!="store"})}
+                 "names": sorted({item["name"] for item in d["items"]+d.get("settings",[]) if item["root"]!="store"})}
                 for p, d in self.hub.records()]
 
     def view(self):
@@ -141,9 +141,12 @@ class Manager:
         rows = []
         scan, revision = self.snapshot()
         enable_mode, enable_error, state_map = None, "", {}
+        overrides = {}
         if self.hub.target in CLIENTS:
             enable_mode = "config" if self.hub.target in CONFIG_CLIENTS else "folder"
             try:
+                if self.hub.target in ("cn","intl"):
+                    overrides = workbuddy_overrides(self.hub.home,self.hub.target)
                 state_map = enable_map(self.hub.home, self.hub.target, scan)
             except (ValueError, OSError) as exc:
                 enable_error = str(exc)
@@ -156,6 +159,8 @@ class Manager:
                                  intl="待复制" if root == a else "已有目录", present=None, enabled=None, **metadata(root)))
                 continue
             root = b if status in ("仅国际版", "本端独有") else a
+            if status=="已暂存":
+                root=self.hub.pause_paths(self.hub.target,name,True)[0]
             consumers = self.hub.consumers(name,self.hub.master) if a.is_dir() else []
             # 当前客户端目录中是否存在该技能；启用状态读取客户端自身配置，目录不存在时视为未启用。
             present = (b / "SKILL.md").is_file()
@@ -163,7 +168,7 @@ class Manager:
             rows.append(dict(name=name, status=status, cn=origin(a), consumers=consumers,
                              intl="主库联接" if status=="已共享" and not self.hub.source_view else origin(b),
                              present=present if self.hub.target in CLIENTS else None,
-                             enabled=enabled, **metadata(root)))
+                             enabled=enabled, manual=overrides.get(name)=="user-invocable-only", **metadata(root)))
         return {"rows": rows, "revision": revision, "history": self.history(),
                 "enableMode": enable_mode, "enableError": enable_error,
                 # 客户端清单随本机初始化状态返回，前端只展示已存在的平台。
@@ -185,6 +190,8 @@ class Manager:
         name = skill_name(folder)
         if self.hub.skips(self.hub.target,name) or (not self.hub.independent and self.hub.skips("cn",name)):
             raise ValueError("本端或国内版主库已忽略此技能，请先恢复比对。")
+        if scan.get(name)=="已暂存":
+            raise ValueError("请先恢复暂存的本端技能。")
         if selected and selected != name:
             raise ValueError(f"所选技能为 {name}，与当前条目 {selected} 不一致。")
         if name.lower() in {x.lower() for x in scan} and name not in scan:
@@ -210,6 +217,13 @@ class Manager:
         op=data.get("op")
         names=data.get("names")
         destination=None
+        if op=="matrix":
+            targets=data.get("targets")
+            info=matrix_plan(self.hub,names,targets)
+            token=secrets.token_hex(24)
+            self.proposal=(token,time.monotonic(),self.hub.target,op,names,targets,info["signature"])
+            changes=[{k:r[k] for k in ("key","name","replace","mode")} for r in info["changes"]]
+            return {"ticket":token,"changes":changes,"skips":info["skips"]}
         if op=="transfer":
             name, targets=data.get("name"),data.get("targets")
             collect=data.get("collect",False)
@@ -225,9 +239,15 @@ class Manager:
             return {"ticket":token,"names":info["names"],"counts":info["counts"],"skipped":info["skipped"],
                     "destination":info["destination"],"fromPath":info["fromPath"],"external":info["external"],
                     "adopt":info["adopt"]}
-        if op=="toggle":
+        if op=="pause":
+            name,resume=data.get("name"),data.get("enabled")
+            signature=pause_plan(self.hub,name,resume)
+            token=secrets.token_hex(24)
+            self.proposal=(token,time.monotonic(),self.hub.target,op,name,signature,resume)
+            return {"ticket":token}
+        if op in ("toggle","activate"):
             name, enabled = data.get("name"), data.get("enabled")
-            info=toggle_plan(self.hub,name,enabled)
+            info=toggle_plan(self.hub,name,enabled,op=="activate")
             token=secrets.token_hex(24)
             self.proposal=(token,time.monotonic(),self.hub.target,op,name,info["signature"],None,enabled)
             return {"ticket":token,"name":info["name"],"enabled":info["enabled"],
@@ -266,7 +286,7 @@ class Manager:
     def action(self, route, data):
         """执行已经预览的操作，不接受浏览器提供的文件路径或命令。"""
         target=data.get("target","intl") if route in (
-            "/api/list","/api/share","/api/choose","/api/install","/api/plan","/api/execute","/api/targets","/api/ignore") else "intl"
+            "/api/list","/api/matrix","/api/share","/api/choose","/api/install","/api/plan","/api/execute","/api/targets","/api/ignore") else "intl"
         if target=="auto" and route=="/api/list":
             target="library"
         self.hub=Hub(self.hub.home,target)
@@ -276,10 +296,14 @@ class Manager:
             proposal,self.proposal=self.proposal,None
             if not proposal or proposal[0]!=data.get("ticket") or time.monotonic()-proposal[1]>900 or proposal[2]!=target:
                 raise ValueError("操作预览已失效，请重新确认。")
+            if proposal[3]=="matrix":
+                return matrix_execute(self.hub,*proposal[4:])
             if proposal[3]=="transfer":
                 return transfer(self.hub,*proposal[4:])
-            if proposal[3]=="toggle":
-                return toggle_execute(self.hub,proposal[4],proposal[5],proposal[7])
+            if proposal[3]=="pause":
+                return pause_execute(self.hub,*proposal[4:])
+            if proposal[3] in ("toggle","activate"):
+                return toggle_execute(self.hub,proposal[4],proposal[5],proposal[7],proposal[3]=="activate")
             return execute(self.hub,*proposal[3:])
         if route == "/api/prompts":
             return listing(self.hub)
@@ -287,6 +311,8 @@ class Manager:
             return legacy(self.hub)
         if route == "/api/save-prompts":
             return save_prompts(self.hub, data)
+        if route == "/api/matrix":
+            return dict(matrix_view(self.hub),revision=self.snapshot()[1])
         if route == "/api/list":
             return self.view()
         if route == "/api/history":
@@ -420,7 +446,7 @@ class Handler(BaseHTTPRequestHandler):
                     finally:
                         threading.Thread(target=srv.shutdown, daemon=True).start()
                     return
-                if srv.preview and self.path not in ("/api/list","/api/history","/api/prompts","/api/legacy"):
+                if srv.preview and self.path not in ("/api/list","/api/matrix","/api/history","/api/prompts","/api/legacy"):
                     return self.send({"error":"当前为只读预览，请启动本机管理服务。"},403)
                 result = srv.manager.action(self.path, data)
                 result["preview"] = srv.preview
@@ -465,7 +491,7 @@ def existing_service(port):
     if app == APP_ID and version == VERSION:
         return True
     # 旧协议或同协议旧版本（磁盘文件已更新但旧进程仍在运行）都需要交接退出。
-    if app != APP_ID and app not in ("skillhub-local-v1","skillhub-local-v2","skillhub-local-v3","skillhub-local-v4","skillhub-local-v5","skillhub-local-v6","skillhub-local-v7","skillhub-local-v8","skillhub-local-v9","skillhub-local-v10"):
+    if app != APP_ID and app not in ("skillhub-local-v1","skillhub-local-v2","skillhub-local-v3","skillhub-local-v4","skillhub-local-v5","skillhub-local-v6","skillhub-local-v7","skillhub-local-v8","skillhub-local-v9","skillhub-local-v10","skillhub-local-v11"):
         raise ValueError("未知本机服务。")
     page = request("/")
     match = re.search(rb'<meta name="session" content="([0-9a-f]{64})">', page)

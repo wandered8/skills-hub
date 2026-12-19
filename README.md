@@ -6,15 +6,18 @@
 
 在一个**公共技能库**中维护完整技能包，再通过 Windows 目录联接（Junction）按需共享给多个客户端；支持整包更新、按客户端忽略比对、选择性共享/收录、批量回滚，以及用户级全局提示词的统一编辑与回滚。程序只在本机回环地址运行，数据全部保存在本机。
 
-> 当前版本：`v1.6.0`（协议版本 `skillhub-local-v11`）；仅支持 Windows。
+> 当前版本：`v1.7.0`（协议版本 `skillhub-local-v12`）；仅支持 Windows。
 
 ## 功能特性
 
 - **公共技能库**：启用或切换本地固定盘上的独立目录，逐包复制并核对 SHA-256；首次启用自动迁移 WorkBuddy 国内版已有技能。
+- **分发矩阵** 支持按技能和客户端交叉勾选，预览新增、整包替换和跳过的明细。忽略项、暂存项、已共享项及目录冲突项自动跳过。分发保留客户端启用设置，可整批回滚。
 - **多客户端共享**：已共享客户端通过目录联接读取同一份公共包，公共库整包更新后各端同时生效。
 - **技能启用开关**：查看具体客户端时，每项技能显示当前是否启用；Codex 读写 `~/.codex/config.toml` 的 `[[skills.config]]`，WorkBuddy 国内版/国际版读写各自 `settings.json` 的 `skillOverrides`，停用只写配置、不删除技能文件，支持按批次回滚；其他没有独立启用配置的客户端以技能目录是否存在判断。
+- **停用与恢复** 目录型客户端停用独立技能时会保留原包，再次打开开关即可恢复。配置型客户端可以一次完成分发和启用，WorkBuddy 会区分仅手动调用和停用。
 - **列表分页**：技能列表默认每页 10 行，底部分页区可用下拉框切换每页 10 / 20 / 50 条，也提供页码按钮与上一页/下一页，翻页保留跨页勾选。
 - **客户端主库切换**：可把某个已初始化的客户端（如 Codex）的技能目录设为公共库，其他已共享客户端改为联接该目录；之后只在该客户端中更新技能即可同步给所有已共享端。切换前给出保留/替换/补入/独有/重联预览，整包复制并校验，原主库保留，可按批次回滚。
+- **切换保护** 确认切换主库时复核源包与目标内容，遇到同名普通目录或预览后文件变化时停止。若切换中断，可在操作历史恢复未完成的批次。
 - **动态客户端展示**：查看条和全局提示词页只显示本机已初始化目录的客户端，未安装的平台不占位；同步弹窗仍会列出未初始化项并标注。
 - **整包替换与回滚**：导入/更新先列出文件增删改，再备份并整包替换（不合并旧文件）；所有变更按批次记录，可从最近一批逆序回滚。
 - **按客户端忽略比对**：忽略项退出比对和"全部对齐"，不删除文件、不断开联接。
@@ -84,7 +87,7 @@ outputs/
 work/
   test_*.py                  单元测试（文件与业务逻辑、服务交接、HTTP 接口、检查更新）
   *_check.py                 隔离浏览器流程检查（Edge + Node.js）
-  clients.cjs / library.cjs / transfer.cjs / adopt.cjs / toggle.cjs / pager.cjs / browser.cjs   浏览器自动化脚本
+  clients.cjs / library.cjs / transfer.cjs / adopt.cjs / toggle.cjs / matrix.cjs / pager.cjs / browser.cjs   浏览器自动化脚本
   package_hub.py             按固定清单重建发行 ZIP 并做敏感信息校验
   portable_check.py          解压发行包，在临时用户目录与随机端口验证运行、重启
 ```
@@ -113,6 +116,7 @@ python -B -X utf8 work/library_check.py
 python -B -X utf8 work/transfer_check.py
 python -B -X utf8 work/adopt_check.py
 python -B -X utf8 work/toggle_check.py
+python -B -X utf8 work/matrix_check.py
 python -B -X utf8 work/pager_check.py
 ```
 
@@ -132,6 +136,7 @@ python -B -X utf8 work/portable_check.py
 
 | 位置 | 用途 |
 |---|---|
+| `disabled/<客户端>/` | 停用后保留的独立技能原包，请勿清理 |
 | `active/location.txt` | 已启用公共目录的位置；盘符离线时不会静默回退到旧主库 |
 | `ignored.json` | 分客户端保存的忽略清单 |
 | `history/<批次>/record.json` | 恢复记录（同目录保存客户端旧目录、联接或提示词备份） |

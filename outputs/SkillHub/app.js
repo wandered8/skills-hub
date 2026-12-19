@@ -40,7 +40,7 @@ function renderTargets(){
 // 未切换时国内版是实际主库，拟用目录不能分发或删除。
 const pendingLibrary=()=>target==='library'&&!independent;
 const domesticSource=()=>target==='cn'&&!independent;
-const sourceView=()=>target==='library'||domesticSource();
+const sourceView=()=>target==='library'||target===masterClient||domesticSource();
 // 只有查看具体客户端时才有“当前 agent 是否启用”的开关；公共库与启用前预览不显示。
 const toggleView=()=>target!=='library'&&!!labels[target];
 // 当前客户端开关：开启=客户端配置未停用该技能且目录中存在技能包；关闭=配置停用或尚未分发。
@@ -48,8 +48,8 @@ function toggleButton(r,withText=false){
   if(!toggleView())return '';
   const on=!!r.enabled,configMode=enableMode==='config';
   const locked=target===masterClient&&!configMode;
-  const tip=enableError?enableError:locked?'当前客户端是主库且没有独立启用配置，停用请在公共库视图操作':!r.present&&!on?(configMode?'未启用且尚未分发，点击分发并启用':'未启用，点击启用（联接主库）'):configMode?(on?'已启用，点击停用（写入客户端配置，不删除技能文件）':'已停用，点击启用（写入客户端配置）'):(on?'已启用，点击停用（仅从此客户端归档，可回滚）':'未启用，点击启用（联接主库）');
-  return '<button type="button" class="toggle'+(locked?' locked':'')+'" role="switch" data-toggle="'+esc(r.name)+'" aria-checked="'+on+'" aria-label="'+esc((on?'停用 ':'启用 ')+r.name+' 在 '+labels[target]+' 中')+'" title="'+esc(tip)+'" '+(locked||preview||!!enableError?'disabled':'')+'><span class="track"></span>'+(withText?'<span class="toggleText">'+(on?'已启用':'未启用')+'</span>':'')+'</button>';
+  const tip=r.status==='已暂存'?'恢复原始独立包':!configMode&&['本端独有','待替换'].includes(r.status)&&!locked?'暂存独立包，可用开关恢复':r.manual&&r.present?'仅手动调用，点击恢复自动调用':enableError?enableError:locked?'此客户端是主库且没有独立启用配置，需先切换主库才能停用':!r.present&&!on?(configMode?'未启用且尚未分发，点击分发并启用':'未启用，点击启用（联接主库）'):configMode?(on?'已启用，点击停用（写入客户端配置，不删除技能文件）':'已停用，点击启用（写入客户端配置）'):(on?'已启用，点击停用（仅从此客户端归档，可回滚）':'未启用，点击启用（联接主库）');
+  return '<button type="button" class="toggle'+(locked?' locked':'')+'" role="switch" data-toggle="'+esc(r.name)+'" aria-checked="'+on+'" aria-label="'+esc((on?'停用 ':'启用 ')+r.name+' 在 '+labels[target]+' 中')+'" title="'+esc(tip)+'" '+(locked||preview||!!enableError?'disabled':'')+'><span class="track"></span>'+(withText?'<span class="toggleText">'+(r.manual&&r.present?'仅手动调用':on?'已启用':'未启用')+'</span>':'')+'</button>';
 }
 // 配置型客户端直接写启用配置；目录型客户端沿用分发联接或本端归档；未分发项先走分发流程。
 function toggleSkill(name){
@@ -58,18 +58,26 @@ function toggleSkill(name){
   if(!r)return;
   const configMode=enableMode==='config';
   if(target===masterClient&&!configMode)return;
-  if(!r.present&&!r.enabled){share(name,true);return;}
-  if(configMode){toggleConfig(name,!r.enabled);return;}
+  if(configMode){toggleConfig(name,!r.enabled,!r.present);return;}
+  if(['已暂存','本端独有','待替换'].includes(r.status)){
+    const resume=r.status==='已暂存';
+    run(async()=>{
+      const plan=await api('plan',{op:'pause',name,enabled:resume,target,revision});
+      const message=resume?'将原包恢复到客户端目录，不覆盖同名文件。':'原包将移到 Skill Hub 暂存区，仍会显示在列表中。再次打开开关即可恢复，全部对齐会跳过此项。';
+      ask((resume?'恢复':'暂存')+' '+name+'？','<p>'+message+'</p>',resume?'恢复启用':'确认暂存',()=>commit('execute',{ticket:plan.ticket}));
+    });
+    return;
+  }
   if(r.enabled)planChange('remove',[name],false,null,true);
   else share(name,true);
 }
 // 确认后写入 Codex config.toml 或 WorkBuddy settings.json，由服务端生成一次性凭据。
-function toggleConfig(name,enabled){
+function toggleConfig(name,enabled,missing){
   run(async()=>{
-    const plan=await api('plan',{op:'toggle',name,enabled,target,revision});
+    const plan=await api('plan',{op:missing?'activate':'toggle',name,enabled,target,revision});
     const label=labels[target];
     const title=(enabled?'在 '+label+' 启用 ':'在 '+label+' 停用 ')+esc(name)+'？';
-    const body='<p>配置文件　<code>'+esc(plan.configPath)+'</code></p><div class="note">'+(enabled?'将恢复该技能的启用状态。':'将停用该技能，不删除技能文件。')+'请先退出 '+esc(label)+'，避免客户端覆盖修改。操作可在操作历史回滚。</div>';
+    const body='<p>配置文件　<code>'+esc(plan.configPath)+'</code></p><div class="note">'+(missing?'将分发主库联接并启用该技能。':enabled?'将恢复该技能的启用状态。':target==='codex'?'将停用该技能，不删除技能文件。':'将关闭自动调用，仍可手动调用。')+'请先退出 '+esc(label)+'，避免客户端覆盖修改。操作可在操作历史回滚。</div>';
     ask(title,body,enabled?'确认启用':'确认停用',()=>run(async()=>{
       const response=await api('execute',{target,ticket:plan.ticket});
       await refresh(target);
@@ -78,7 +86,7 @@ function toggleConfig(name,enabled){
   },'正在检查启用状态…');
 }
 const canSend=r=>sourceView()||['本端独有','仅国际版'].includes(r.status);
-const actionable=r=>!['已共享','本端独有'].includes(r.status);
+const actionable=r=>!['已共享','本端独有','已暂存'].includes(r.status);
 let states=[];
 const colors=['violet','blue','amber','rose','green'], symbols=['box','send','sync','archive','check'];
 const hints=['','目标专用目录尚未接入。分发后将直接读取主库文件。','目标端已有同名项。分发时先备份已有目录或链接，再接入主库。','主库没有这个技能。对齐时会将国际版旧目录移入历史记录，可按批次回滚。','已连接国内版主库。整包更新后，所有已接入的客户端都会使用新版。'];
@@ -94,7 +102,7 @@ function glyph(name,large=false){
   const [symbol,color]=name.includes('security')?['shield','green']:name.includes('cli')?['terminal','cyan']:name.includes('dictionary')?['data','blue']:name.includes('knowledge')||name.includes('reference')?['book','amber']:name.includes('review')?['check','blue']:name.includes('dingtalk')?['send','blue']:name.includes('browser')?['globe','green']:name.includes('development')?['code','violet']:['box','cyan'];
   return '<span class="icon '+color+'">'+icon(symbol,large?24:17)+'</span>';
 }
-function pill(status){return '<span class="pill '+colors[states.indexOf(status)]+'">'+(status==='仅国际版'?'本端独有':target==='library'&&status==='待分发'?'未分发':esc(status))+'</span>';}
+function pill(status){return '<span class="pill '+(colors[states.indexOf(status)]||'amber')+'">'+(status==='仅国际版'?'本端独有':sourceView()&&status==='待分发'?'未分发':esc(status))+'</span>';}
 function toast(text){clearTimeout(noticeTimer);$('toast').textContent=text;$('toast').hidden=false;noticeTimer=setTimeout(()=>$('toast').hidden=true,4200);}
 function warning(message){$('warning').textContent=message;$('warning').hidden=!message;}
 function connection(label,online){$('live').textContent=label;$('live').classList.toggle('online',online);}
@@ -123,7 +131,7 @@ async function refresh(next=target){
   platforms=data.clients||[];
   renderTargets();
   next=data.target;checked.clear();
-  if(next!==target||independent!==data.independent){page=1;filter=0;selected='';$('q').value='';$('group').value='';}
+  if(next!==target||independent!==data.independent||masterClient!==(data.masterClient||'')){page=1;filter=0;selected='';$('q').value='';$('group').value='';}
   independent=data.independent;
   masterClient=data.masterClient||'';
   enableMode=data.enableMode||null;
@@ -158,8 +166,8 @@ async function refresh(next=target){
   if(historyRows.some(h=>['pending','restoring'].includes(h.status)))warning('上次变更未完成，请进入操作历史回滚。');
 }
 function draw(){
-  $('stats').innerHTML=states.map((s,i)=>'<button data-state="'+i+'" aria-pressed="'+(filter===i)+'" class="'+(filter===i?'selected':'')+'"><span class="icon '+colors[i]+'">'+icon(symbols[i],22)+'</span><span><small>'+(s==='仅国际版'?'本端独有':s==='待分发'&&target==='library'?'未分发':s)+'</small><strong>'+rows.filter(r=>!i||r.status===s).length+'</strong></span></button>').join('');
-  if(target==='library'&&independent)for(const i of [2,3])$('stats').children[i].hidden=true;
+  $('stats').innerHTML=states.map((s,i)=>'<button data-state="'+i+'" aria-pressed="'+(filter===i)+'" class="'+(filter===i?'selected':'')+'"><span class="icon '+colors[i]+'">'+icon(symbols[i],22)+'</span><span><small>'+(s==='仅国际版'?'本端独有':s==='待分发'&&sourceView()?'未分发':s)+'</small><strong>'+rows.filter(r=>!i||r.status===s).length+'</strong></span></button>').join('');
+  if(sourceView()&&independent)for(const i of [2,3])$('stats').children[i].hidden=true;
   if(domesticSource())for(const i of [1,2])$('stats').children[i].hidden=true;
   const q=$('q').value.trim().toLowerCase(), g=$('group').value;
   const subset=rows.filter(r=>(!filter||r.status===states[filter])&&(!g||g===group(r.name))&&(r.name+' '+r.description).toLowerCase().includes(q));
@@ -191,7 +199,7 @@ function details(){
   if(pendingLibrary())return;
   if($('sendSkill'))$('sendSkill').onclick=()=>chooseRecipients(r.name);
   if($('remove'))$('remove').onclick=()=>removeSkills([r.name]);
-  $('update').disabled=preview;$('update').onclick=()=>importSkill(r.name);
+  $('update').disabled=preview||r.status==='已暂存';$('update').onclick=()=>importSkill(r.name);
   if($('share')){$('share').disabled=preview;$('share').onclick=()=>share(r.name);}
 }
 function fileList(title,names){
@@ -307,11 +315,11 @@ $('restart').onclick=()=>{
     '确认重启',()=>run(restartService,'正在重启本机服务…'));
 };
 $('stop').onclick=()=>{if(!busy&&leaveEditor())ask('停止本机服务？','<p>已共享的技能仍可使用。下次管理时，请双击 Skill Hub 快捷方式或 Skill Hub.pyw。</p>','停止服务',()=>run(async()=>{await api('stop');connection('服务已停止',false);warning('服务已停止，可以关闭本页。');document.querySelectorAll('button').forEach(b=>b.disabled=true);}));};
-document.addEventListener('keydown',e=>{if(e.key==='/'&&!$('confirm').open&&!$('catalog').hidden&&document.activeElement!==$('q')){e.preventDefault();$('q').focus();}});
+document.addEventListener('keydown',e=>{if(e.key==='/'&&!document.querySelector('dialog[open]')&&!$('catalog').hidden&&document.activeElement!==$('q')){e.preventDefault();$('q').focus();}});
 // 新静态页面可能先于旧进程更新，禁止把新目标发给只识别国际版的旧服务。
 window.addEventListener('DOMContentLoaded',()=>run(async()=>{
   const info=await (await fetch('/health')).json();
-  if(info.app!=='skillhub-local-v11'||info.version!==VERSION){
+  if(info.app!=='skillhub-local-v12'||info.version!==VERSION){
     connection('需要更新服务',false);
     document.querySelectorAll('button:not(#stop),select,input').forEach(el=>el.disabled=true);
     warning('旧版服务仍在运行。请双击 Skill Hub 快捷方式或 Skill Hub.pyw 切换到新版，随后使用新打开的页面。');

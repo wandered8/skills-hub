@@ -2,7 +2,7 @@
 import hashlib
 import json
 
-from hub import CLIENTS, copy_skill, identity, linked, manifest, points_to, safe_path, skill_name, stage_share, valid
+from hub import client_ready, enable_map, workbuddy_overrides, CLIENTS, copy_skill, identity, linked, package_stamp as fingerprint, points_to, safe_path, skill_name, stage_share, valid
 from library import prepare_item, publish
 
 
@@ -31,6 +31,9 @@ def choices(hub, name):
             continue
         root = hub.roots[key]
         path = root / name
+        if any(n.casefold()==name.casefold() for n in hub.paused_names(key)):
+            options.append(dict(id=key,label=label,state="已暂存",enabled=False))
+            continue
         if hub.skips(key,name):
             options.append(dict(id=key,label=label,state="已忽略",enabled=False))
             continue
@@ -50,15 +53,6 @@ def choices(hub, name):
             state = "目录不可用"
         options.append(dict(id=key, label=label, state=state, enabled=state in ("新增", "替换同名项")))
     return options
-
-
-def fingerprint(path):
-    """核对目录身份及整包内容，发现确认后有外部变更时停止。"""
-    info = identity(path)
-    if not info:
-        return None
-    digest = hashlib.sha256(json.dumps(manifest(path), sort_keys=True).encode()).hexdigest()
-    return [info, digest]
 
 
 def preview_transfer(hub, name, targets, collect=False):
@@ -141,3 +135,113 @@ def transfer(hub, name, targets, signature, collect=False):
             hub.restore(folder,record)
             raise
         return {"message":f"已将 {name} 同步到{recipients}，可在操作历史回滚。"}
+
+def matrix_view(hub):
+    """按公共技能和已初始化客户端列出实际来源、配置状态和分发资格。"""
+    if hub.target!="library" or not hub.independent:
+        raise ValueError("请先启用公共库。")
+    names=sorted(hub.scan())
+    clients=[]
+    for key,(label,_,_) in CLIENTS.items():
+        if not client_ready(hub.home,key):
+            continue
+        root=hub.roots[key]
+        master=root==hub.master
+        cells={}
+        paused={n.casefold() for n in hub.paused_names(key)}
+        try:
+            enabled=enable_map(hub.home,key,names)
+            overrides=workbuddy_overrides(hub.home,key) if key in ("cn","intl") else {}
+        except (ValueError,OSError):
+            enabled,overrides={},{}
+        for name in names:
+            path=root/name
+            try:
+                if hub.skips(key,name):
+                    state="已忽略"
+                elif name.casefold() in paused:
+                    state="已暂存"
+                elif master:
+                    state="主库"
+                elif not identity(path):
+                    state="未安装"
+                elif points_to(path,hub.master/name):
+                    state="已共享"
+                elif (path/"SKILL.md").is_file() and skill_name(path)==name:
+                    state="独立副本"
+                else:
+                    state="目录冲突"
+            except (ValueError,OSError):
+                state="目录冲突"
+            mode="" if enabled.get(name) else ("状态未知" if name not in enabled else
+                "仅手动" if overrides.get(name)=="user-invocable-only" else "已停用")
+            cells[name]={"state":state,"mode":mode}
+        clients.append(dict(id=key,label=label,master=master,cells=cells))
+    return dict(names=names,clients=clients)
+
+
+def matrix_plan(hub,names,targets):
+    """计算勾选范围的实际变更，逐项绑定源包和现有独立副本，其他单元格只读跳过。"""
+    if any(not isinstance(items,list) or not items or any(not isinstance(x,str) for x in items)
+           or len(items)!=len(set(items)) for items in (names,targets)):
+        raise ValueError("请勾选技能和接收客户端。")
+    view=matrix_view(hub)
+    clients={c["id"]:c for c in view["clients"] if not c["master"]}
+    if not set(names)<=set(view["names"]) or not set(targets)<=clients.keys():
+        raise ValueError("技能或目标已变化，请刷新矩阵。")
+    changes,skips,sources=[],[],{}
+    for key in targets:
+        for name in names:
+            cell=clients[key]["cells"][name]
+            state=cell["state"]
+            if state not in ("未安装","独立副本"):
+                skips.append([key,name,state])
+                continue
+            src=hub.master/name
+            dst=hub.roots[key]/name
+            if name not in sources:
+                sources[name]=fingerprint(src)
+            changes.append(dict(key=key,name=name,replace=state=="独立副本",mode=cell["mode"],
+                                prior=fingerprint(dst)))
+    if not changes:
+        raise ValueError("没有可分发的项目。已共享、已忽略、已暂存和冲突项均跳过。")
+    signature=hashlib.sha256(json.dumps([str(hub.master),sources,changes,skips],sort_keys=True).encode()).hexdigest()
+    return dict(signature=signature,changes=changes,skips=skips,sources=sources)
+
+
+def matrix_execute(hub,names,targets,signature):
+    """将多技能、多客户端联接作为一批提交，任一步失败则按原目录身份整批恢复。"""
+    with hub.lock():
+        latest=hub.latest()
+        if latest and latest[1]["status"]!="done":
+            raise ValueError("请先恢复未完成的操作。")
+        plan=matrix_plan(hub,names,targets)
+        if plan["signature"]!=signature:
+            raise ValueError("技能内容或接收范围已变化，请刷新矩阵重新确认。")
+        folder=hub.batch()
+        changes=plan["changes"]
+        title=f"矩阵分发 · {len(plan['sources'])} 个技能 · {len(changes)} 处联接"
+        record=dict(kind="matrix",status="pending",items=[],title=title,library=str(hub.library))
+        hub.save(folder,record)
+        items=[]
+        try:
+            for row in changes:
+                item,stage=prepare_item(hub,folder,row["key"],row["name"])
+                if item["before"]!=(row["prior"][0] if row["prior"] else None):
+                    raise ValueError("接收目录已变化，取消分发。")
+                stage_share(hub.master/row["name"],stage)
+                items.append(item)
+            if matrix_plan(hub,names,targets)["signature"]!=signature:
+                raise ValueError("联接准备期间技能已变化，取消分发。")
+            publish(hub,folder,record,items)
+            for item in items:
+                path=hub.roots[item["root"]]/item["name"]
+                source=hub.master/item["name"]
+                if not points_to(path,source) or not (path/"SKILL.md").samefile(source/"SKILL.md"):
+                    raise RuntimeError(f"分发核验失败：{item['name']}")
+            record["status"]="done"
+            hub.save(folder,record)
+        except Exception:
+            hub.restore(folder,record)
+            raise
+        return {"message":title+"，已核验，可整批回滚。"}

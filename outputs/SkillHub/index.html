@@ -20,7 +20,7 @@
 <div class="actions"><button id="refresh" aria-label="刷新清单" title="刷新清单"><i data-i="refresh"></i></button><button id="ignoredList" hidden>已忽略</button><button id="sync"><i data-i="sync"></i>全部对齐</button><button id="add" class="primary"><i data-i="plus"></i>导入技能</button></div></div>
 <div class="storage"><span class="icon violet"><i data-i="folder"></i></span><div><b id="rootLabel">公共目录</b>　<code id="location"></code><small id="storageHint"></small></div>
 <button id="pickRoot">选择公共目录</button><button id="pickMaster" hidden>设为客户端主库</button><button id="migrate" class="primary" hidden>启用公共库</button></div>
-<div class="targets"><strong>查看</strong><div id="destinations"></div><code id="destpath"></code></div>
+<div class="targets"><strong>查看</strong><div id="destinations"></div><button id="openMatrix" hidden><i data-i="grid"></i>分发矩阵</button><code id="destpath"></code></div>
 <div id="stats" aria-label="按状态筛选"></div>
 <div class="columns">
 <section class="panel list">
@@ -50,6 +50,16 @@
 <section id="history" hidden><div class="intro"><div><h1>操作历史</h1><p>技能和全局提示词按操作时间排序，从最近一批开始回滚。</p></div><button id="reload"><i data-i="refresh"></i>刷新</button></div>
 <div class="panel" id="records"></div></section>
 </main>
+<dialog id="matrix" aria-labelledby="matrixTitle">
+<div class="pair"><h2 id="matrixTitle">分发矩阵</h2><button id="matrixClose">关闭</button></div>
+<p>勾选左侧技能和顶部接收端，再预览批量分发。点击单元格可单独分发或查看该端的技能。</p>
+<div class="actions"><label class="search"><i data-i="search"></i><input type="search" placeholder="搜索公共技能" aria-label="搜索公共技能" id="matrixSearch"></label>
+<select id="matrixFilter" aria-label="按分发状态筛选"><option value="">全部状态</option><option>未安装</option><option>独立副本</option><option>已共享</option><option>已停用</option><option>仅手动</option><option>已忽略</option><option>已暂存</option><option>目录冲突</option><option>状态未知</option></select>
+<button id="matrixReset">清空选择</button></div>
+<div id="matrixGrid"><table><thead id="matrixHead"></thead><tbody id="matrixBody"></tbody></table></div>
+<div id="matrixError" role="alert" hidden></div>
+<footer><span id="matrixCount" role="status"></span><button class="primary" id="matrixApply" disabled>预览分发</button></footer>
+</dialog>
 <dialog id="confirm"><h2 id="title"></h2><div id="body"></div><footer><button id="cancel">取消</button><button class="primary" id="accept">确认</button></footer></dialog>
 <div id="toast" role="status" hidden></div>
 </body></html>

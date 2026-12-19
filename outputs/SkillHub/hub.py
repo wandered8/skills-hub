@@ -330,8 +330,8 @@ def set_skill_enabled(home, key, name, enabled):
     raise ValueError("当前客户端没有独立的技能启用配置。")
 
 
-def toggle_plan(hub, name, enabled):
-    """生成启用/停用预览：只处理已分发到当前客户端的技能，返回配置路径与签名。"""
+def toggle_plan(hub, name, enabled, distribute=False):
+    """生成启用/停用预览：未安装时仅显式分发并启用可创建联接，返回配置路径与签名。"""
     if hub.target not in CONFIG_CLIENTS:
         raise ValueError("当前客户端没有独立的技能启用配置。")
     if not isinstance(name, str) or not isinstance(enabled, bool):
@@ -340,80 +340,155 @@ def toggle_plan(hub, name, enabled):
     scan = hub.scan()
     if name not in scan:
         raise ValueError("未找到所选技能。")
-    if not (hub.dest / name / "SKILL.md").is_file():
+    missing = not (hub.dest / name / "SKILL.md").is_file()
+    if distribute and (not enabled or not missing or scan[name]!="待分发" or hub.source_view or identity(hub.dest/name)):
+        raise ValueError("分发范围变化，请重新确认。")
+    if missing and not distribute:
         raise ValueError("该技能尚未分发到当前客户端，请先分发后再启用。")
     before = read_skill_enabled(hub.home, hub.target, name)
-    if before == enabled:
+    if before == enabled and not distribute:
         raise ValueError("技能启用状态没有变化，请刷新。")
     before_value = workbuddy_override_value(hub.home, hub.target, name) if hub.target in ("cn", "intl") else None
     path = codex_config_path(hub.home) if hub.target == "codex" else workbuddy_settings_path(hub.home, hub.target)
     raw = path.read_bytes() if identity(path) else None
     signature = hashlib.sha256(json.dumps(
-        [hub.target, name, enabled, before, hashlib.sha256(raw).hexdigest() if raw is not None else None]
+        [hub.target, name, enabled, before, distribute, str(hub.master), package_stamp(hub.master/name) if distribute else identity(hub.master/name), identity(hub.dest/name), hashlib.sha256(raw).hexdigest() if raw is not None else None]
     ).encode()).hexdigest()
     return {"signature": signature, "name": name, "enabled": enabled, "before": before,
             "beforeValue": before_value, "configPath": "~/" + path.relative_to(hub.home).as_posix()}
 
 
-def toggle_execute(hub, name, signature, enabled):
-    """在写锁内核对签名并写入启用配置，记录可回滚批次。"""
+def toggle_execute(hub, name, signature, enabled, distribute=False):
+    """需要时先建立联接，再切换配置，两步共用同一份恢复记录。"""
+    from library import prepare_item, publish
     with hub.lock():
         latest = hub.latest()
         if latest and latest[1]["status"] != "done":
             raise ValueError("请先在操作历史恢复未完成的批次。")
-        preview = toggle_plan(hub, name, enabled)
+        preview = toggle_plan(hub,name,enabled,distribute)
         if not signature or preview["signature"] != signature:
             raise ValueError("启用状态或配置已变化，请刷新后重新确认。")
         label = CLIENTS[hub.target][0]
-        title = ("启用技能" if enabled else "停用技能") + " · " + label + " · " + name
+        action = "分发并启用" if distribute else "启用" if enabled else "停用"
         folder = hub.batch()
-        record = {"title": title, "kind": "enable", "status": "pending",
-                  "items": [{"root": hub.target, "name": name, "before": preview["before"], "after": enabled,
-                             "beforeValue": preview.get("beforeValue")}]}
+        item = dict(root=hub.target,name=name,before=preview["before"],after=enabled,
+                    beforeValue=preview["beforeValue"],afterValue=None if enabled else "user-invocable-only")
+        record = dict(title=f"{action}技能 · {label} · {name}",kind="enable",status="pending",
+                      settings=[],items=[])
         hub.save(folder, record)
         try:
-            changed, before, _ = set_skill_enabled(hub.home, hub.target, name, enabled)
-            if not changed or before != preview["before"]:
-                raise RuntimeError("启用配置在写入前发生变化，请刷新。")
+            if distribute:
+                link,stage=prepare_item(hub,folder,hub.target,name)
+                if link["before"]:
+                    raise ValueError("目标已被占用，请刷新。")
+                stage_share(hub.master/name,stage)
+                if toggle_plan(hub,name,enabled,True)["signature"]!=signature:
+                    raise ValueError("配置或目标已变化，取消启用。")
+                publish(hub,folder,record,[link])
+            if enabled!=preview["before"]:
+                # 在准备联接阶段不登记配置变更，避免失败时撤销其他程序的修改。
+                if read_skill_enabled(hub.home,hub.target,name)!=preview["before"] or (
+                        hub.target in ("cn","intl") and workbuddy_override_value(hub.home,hub.target,name)!=preview["beforeValue"]):
+                    raise ValueError("配置在写入前发生变化，已取消操作。")
+                record["settings"]=[item]
+                hub.save(folder,record)
+                changed, before, _ = set_skill_enabled(hub.home, hub.target, name, enabled)
+                if not changed or before != preview["before"]:
+                    raise RuntimeError("启用配置在写入前发生变化，请刷新。")
             if read_skill_enabled(hub.home, hub.target, name) != enabled:
                 raise RuntimeError("启用状态写入后核验失败。")
             record["status"] = "done"
             hub.save(folder, record)
         except Exception:
-            try:
-                if read_skill_enabled(hub.home, hub.target, name) == enabled:
-                    if hub.target in ("cn", "intl"):
-                        set_workbuddy_value(hub.home, hub.target, name, preview.get("beforeValue"))
-                    else:
-                        set_skill_enabled(hub.home, hub.target, name, preview["before"])
-            except (ValueError, OSError):
-                pass
+            restore_enable(hub,folder,record)
             raise
-        return {"message": f"已{'启用' if enabled else '停用'} {name}（{label}），可在操作历史回滚。"}
+        return {"message":f"已{action} {name}（{label}），可在操作历史回滚。"}
 
 
 def restore_enable(hub, folder, record):
-    """回滚启用配置；WorkBuddy 恢复原始覆盖值，发现外部改动时保留现场并停止。"""
+    """使用覆盖项原值检查冲突，兼容旧记录，合并恢复配置与新增联接。"""
     steps = []
-    for item in reversed(record["items"]):
-        current = read_skill_enabled(hub.home, item["root"], item["name"])
-        if current == item["before"]:
-            continue
-        if current != item["after"]:
-            raise ValueError("技能启用状态有外部修改，已保留现场。")
-        steps.append(item)
-    record["status"] = "restoring"
-    hub.save(folder, record)
-    for item in steps:
-        if item["root"] in ("cn", "intl") and "beforeValue" in item:
-            set_workbuddy_value(hub.home, item["root"], item["name"], item["beforeValue"])
+    for item in reversed(record.get("settings",record["items"])):
+        key,name=item["root"],item["name"]
+        if key in ("cn","intl") and "beforeValue" in item:
+            current=workbuddy_override_value(hub.home,key,name)
+            before=item["beforeValue"]
+            after=item.get("afterValue",None if item["after"] else "user-invocable-only")
         else:
-            set_skill_enabled(hub.home, item["root"], item["name"], item["before"])
-    for item in steps:
-        if read_skill_enabled(hub.home, item["root"], item["name"]) != item["before"]:
-            raise RuntimeError("技能启用状态恢复后核验失败。")
-    record["status"] = "undone"
+            current=read_skill_enabled(hub.home,key,name)
+            before,after=item["before"],item["after"]
+        if current == before:
+            continue
+        if current != after:
+            raise ValueError("技能启用配置有外部修改，已保留现场。")
+        steps.append(item)
+    if "settings" in record:
+        hub.restore(folder,record,check_only=True)
+    record["status"]="restoring"
     hub.save(folder, record)
+    for item in steps:
+        key,name=item["root"],item["name"]
+        if key in ("cn","intl") and "beforeValue" in item:
+            set_workbuddy_value(hub.home,key,name,item["beforeValue"])
+            if workbuddy_override_value(hub.home,key,name)!=item["beforeValue"]:
+                raise RuntimeError("恢复原始覆盖值失败。")
+        else:
+            set_skill_enabled(hub.home,key,name,item["before"])
+        if read_skill_enabled(hub.home,key,name)!=item["before"]:
+            raise RuntimeError("技能启用状态恢复后核验失败。")
+    if "settings" in record:
+        hub.restore(folder,record)
+    else:
+        record["status"]="undone"
+        hub.save(folder,record)
+
+
+def pause_plan(hub, name, resume):
+    """目录型客户端将独立技能临时移出扫描范围，保留原包用于恢复。"""
+    if hub.target not in CLIENTS or hub.source_view or hub.target in CONFIG_CLIENTS or not isinstance(resume,bool):
+        raise ValueError("此客户端不支持目录暂存。")
+    if not isinstance(name,str) or hub.scan().get(valid(name)) not in (("已暂存",) if resume else ("待替换","本端独有")):
+        raise ValueError("本地技能状态已变化，请刷新。")
+    src,dst=hub.pause_paths(hub.target,name,resume)
+    if not identity(src) or identity(dst):
+        raise ValueError("技能位置发生变化或目标已被占用。")
+    return hashlib.sha256(json.dumps([str(src),str(dst),identity(src),manifest(src)],sort_keys=True).encode()).hexdigest()
+
+
+def move_paused(hub, folder, record, undo=False):
+    """按目录身份移动独立包或恢复其原位，不覆盖外部同名目录。"""
+    item=record["items"][0]
+    src,dst=hub.pause_paths(item["root"],item["name"],record["resume"]!=undo)
+    if identity(src)==item["id"] and not identity(dst):
+        dst.parent.mkdir(parents=True,exist_ok=True)
+        src.rename(dst)
+    if identity(src) or identity(dst)!=item["id"]:
+        raise ValueError("原路径已被占用或暂存包已被更换。")
+    record["status"]="undone" if undo else "done"
+    hub.save(folder,record)
+
+
+def pause_execute(hub, name, signature, resume):
+    """暂存和恢复操作分别记录为可逆批次。"""
+    with hub.lock():
+        latest=hub.latest()
+        if latest and latest[1]["status"]!="done":
+            raise ValueError("请先恢复未完成的操作。")
+        src,_=hub.pause_paths(hub.target,name,resume)
+        prior=identity(src)
+        if signature!=pause_plan(hub,name,resume):
+            raise ValueError("独立技能已变化，请刷新。")
+        folder=hub.batch()
+        title=("恢复" if resume else "暂存")+"独立技能 · "+CLIENTS[hub.target][0]+" · "+name
+        record=dict(kind="pause",resume=resume,title=title,status="pending",
+                    items=[dict(root=hub.target,name=name,id=prior)])
+        hub.save(folder,record)
+        try:
+            move_paused(hub,folder,record)
+        except Exception:
+            move_paused(hub,folder,record,True)
+            raise
+        return {"message":title+"，可在操作历史回滚。"}
 
 
 def client_ready(home, key):
@@ -523,6 +598,14 @@ def manifest(root):
     return result
 
 
+def package_stamp(path):
+    """用目录身份和整包文件摘要绑定预览内容，目录缺失时返回空值。"""
+    info=identity(path)
+    if not info:
+        return None
+    return [info,hashlib.sha256(json.dumps(manifest(path),sort_keys=True).encode()).hexdigest()]
+
+
 def copy_skill(src, dest):
     """导入完整技能包，不跟随包内链接，也不执行技能脚本。"""
     def check(folder, names):
@@ -617,7 +700,7 @@ class Hub:
 
     @property
     def source_view(self):
-        """国内版在迁移前以源目录视图展示，禁止对自身创建联接。"""
+        """主库所在的客户端使用源目录视图，禁止向自身分发联接。"""
         return self.dest == self.master
 
 
@@ -641,6 +724,24 @@ class Hub:
                 raise RuntimeError(f"请确认该目录存在且未被整体重定向：{root}")
         if not self.source_view and self.master.samefile(self.dest):
             raise RuntimeError("客户端与主库不能指向相同的目录。")
+
+    def pause_paths(self,key,name,resume):
+        """固定暂存根目录，仅在客户端与同盘用户存储之间移动条目本身。"""
+        if key not in CLIENTS or key in CONFIG_CLIENTS or self.roots[key]==self.master:
+            raise ValueError("不能移动主库或配置型客户端。")
+        parked=self.store/"disabled"/key/valid(name)
+        active=self.roots[key]/name
+        for path in (parked,active):
+            safe_path(self.home,path.parent)
+        return (parked,active) if resume else (active,parked)
+
+    def paused_names(self,key):
+        """扫描客户端暂存区，独立包停用后仍保留开关入口。"""
+        if key not in CLIENTS or key in CONFIG_CLIENTS:
+            return set()
+        root=self.store/"disabled"/key
+        safe_path(self.home,root)
+        return {valid(p.name) for p in root.iterdir()} if root.is_dir() else set()
 
     def scan(self):
         """生成只读预览，跳过无关目录，标记有冲突的同名目录。"""
@@ -682,6 +783,11 @@ class Hub:
             else:
                 state = "待替换"
             result[name] = state
+        for name in self.paused_names(self.target):
+            if not self.skips(self.target,name):
+                if identity(self.dest/name):
+                    raise ValueError(f"已暂存技能与客户端同名目录冲突，请先核对：{name}")
+                result[name]="已暂存"
         if len(result) != len({x.lower() for x in result}):
             raise ValueError("检测到仅大小写不同的目录，已停止。")
         return result
@@ -760,7 +866,7 @@ class Hub:
         active = self.roots[key] / name
         return active, folder / ("old-" + key) / name, folder / ("new-" + key) / name
 
-    def restore(self, folder, data):
+    def restore(self, folder, data, check_only=False):
         """逆序撤销已应用的步骤，保留被撤回的版本，拒绝覆盖外部更换的目录。"""
         steps = []
         for item in reversed(data["items"]):
@@ -776,6 +882,8 @@ class Hub:
                                        (live is None and staged == after)):
                 raise RuntimeError(f"目录已被外部更换，请先检查：{active}")
             steps.append((active, old, new, live, prior))
+        if check_only:
+            return
         data["status"] = "restoring"
         self.save(folder, data)
         for active, old, new, live, prior in steps:
@@ -792,15 +900,32 @@ class Hub:
             latest = self.latest()
             if not latest or latest[0] != expected:
                 raise RuntimeError("历史记录已变化，请刷新。")
-            if latest[1].get("library") and Path(latest[1]["library"]) != self.library:
+            record = latest[1]
+            if record.get("library") and Path(record["library"]) != self.library and not self.interrupted_adoption(record,expected):
                 raise RuntimeError("当前公共库与该批次不一致，拒绝恢复。")
             if latest[1].get("kind") == "prompt":
                 from prompts import restore_prompts
                 restore_prompts(self, *latest)
+            elif record.get("kind")=="pause":
+                move_paused(self,expected,record,True)
             elif latest[1].get("kind") == "enable":
                 restore_enable(self, *latest)
             else:
                 self.restore(*latest)
+
+    def interrupted_adoption(self, record, folder):
+        """仅允许未完成的切库批次在原绑定或绑定改名的间隙恢复，拒绝第三方换库。"""
+        if record.get("kind")!="adopt" or record["status"] not in ("pending","restoring"):
+            return False
+        if "previousLibrary" not in record or any(i["root"]=="library" for i in record["items"]):
+            return False
+        active = identity(self.store/"active")
+        if (self.library == Path(record["previousLibrary"]) and self.independent == record["previousIndependent"]
+                and active == record["previousBinding"]):
+            return True
+        binding = next((i for i in record["items"] if i["root"]=="store"),None)
+        return bool(binding and not active and binding["before"] and
+                    identity(self.paths(folder,binding)[1]) == binding["before"] == record["previousBinding"])
 
     def apply(self, preview, selected=None, source=None, verify_copy=None):
         """按预览执行完整接入、单项分发或文件夹导入，失败时自动恢复。"""
@@ -836,6 +961,10 @@ class Hub:
                     raise ValueError("未找到所选技能。")
             for name in ([selected] if selected else current):
                 state = current.get(name)
+                if state == "已暂存":
+                    if selected:
+                        raise ValueError("请先恢复已暂存的本端技能。")
+                    continue
                 if state == "本端独有" and not source:
                     continue
                 if not self.source_view and state != "已共享":

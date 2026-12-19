@@ -85,3 +85,36 @@ button.remove:hover:not(:disabled),button.destructive,button.destructive:hover:n
 .markdown a{color:#4037bf}
 .markdown .dim{color:var(--muted)}
 @media(max-width:800px){.markdown{height:auto;min-height:220px}}
+
+/* 分发矩阵在小屏保留全部客户端，横向滚动时固定技能名。 */
+#openMatrix{color:var(--accent);white-space:nowrap}
+#matrix{width:min(1440px,96vw);max-width:96vw;max-height:90vh;padding:22px}
+#matrix[open]{display:flex;flex-direction:column;gap:14px}
+#matrix .pair,#matrix h2,#matrix p,#matrix footer{margin:0}
+#matrix h2{color:var(--text,#192742)}
+#matrix .actions{flex-wrap:wrap;gap:10px}
+#matrix .search{flex:1;max-width:390px;min-width:150px}
+#matrix footer{justify-content:space-between;gap:10px}
+#matrixCount{font-size:14px;color:var(--muted)}
+#matrixError{color:#ae4013;background:#fff4e7;border-radius:8px;padding:10px}
+#matrixGrid{overflow:auto;border:1px solid #dde4f1;border-radius:12px;min-height:80px}
+#matrix table{border-collapse:separate;border-spacing:0;table-layout:auto;width:100%}
+#matrix th,#matrix td{display:table-cell;padding:8px 10px;width:auto;text-align:center;white-space:nowrap;height:52px;background:#fff;border-bottom:1px solid #e7ebf4}
+#matrix thead th{position:sticky;top:0;background:#f5f7fc;z-index:2;font-size:13px}
+#matrix th:first-child{position:sticky;left:0;z-index:1;text-align:left;border-right:1px solid #e7ebf4}
+#matrix thead th:first-child{z-index:3}
+#matrix tbody th{font-size:14px;color:#21304a;font-weight:500}
+#matrix tbody tr:hover>*{background:#f8faff}
+#matrix th label{display:flex;align-items:center;gap:7px;justify-content:center}
+#matrix th:first-child label{justify-content:flex-start;min-width:min(144px,36vw);max-width:min(310px,40vw);white-space:normal;overflow-wrap:anywhere}
+#matrix input[type=checkbox]{flex:none;cursor:pointer}
+#matrix td button{margin:auto;font-size:13px;font-weight:500;height:auto;min-height:30px;padding:4px 10px;display:inline-flex;flex-direction:column;gap:0;border:1px solid transparent;box-shadow:none;line-height:1.5}
+#matrix td button.violet{color:#5444c9;background:#f0edff}
+#matrix td button.green{color:#08785e;background:#e2f8f0}
+#matrix td button.amber{color:#a35308;background:#fff0d9}
+#matrix td button.blue{color:#536682;background:#eff3f9}
+#matrix td button.red{color:#ad2449;background:#ffe9ef}
+#matrix td button:disabled{opacity:1;cursor:default}
+#matrix td button:hover:enabled{border-color:currentColor}
+#matrix td button small{color:#99460c;font-size:11px}
+@media(max-width:720px){#matrix{padding:12px;gap:8px}#matrix .actions{display:flex}#matrix p{font-size:12px}}

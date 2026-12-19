@@ -3,7 +3,7 @@ import hashlib
 import json
 from collections import Counter
 
-from hub import CLIENTS, copy_skill, identity, linked, manifest, points_to, safe_path, skill_name, stage_share, valid
+from hub import CLIENTS, package_stamp, copy_skill, identity, linked, manifest, points_to, safe_path, skill_name, stage_share, valid
 from storage import check_library, check_destination, seed_library
 
 
@@ -66,6 +66,10 @@ def adopt_plan(hub, client):
     safe_path(hub.home, destination)
     if not destination.is_dir():
         raise ValueError(f"{CLIENTS[client][0]} 的技能目录不存在，请先启动一次该客户端。")
+    if hub.paused_names(client):
+        raise ValueError("请先恢复该客户端暂存的独立技能，再将其设为主库。")
+    for key in CLIENTS:
+        safe_path(hub.home,hub.roots[key])
     names, skipped = master_names(hub)
     for name in names:
         if skill_name(master/name) != valid(name) or (hub.independent and linked(master/name)):
@@ -79,12 +83,19 @@ def adopt_plan(hub, client):
             raise ValueError(f"技能目录名与 SKILL.md 不一致：{name}")
         present[name] = p
     wanted = set(names)
+    # 预览绑定实际文件内容和目录身份，防止同一分类下的包被静默替换。
+    source_stamps = {n:package_stamp(master/n) for n in names}
+    # 直接联接读取的就是源包，复用同一轮摘要，同时保留联接自身身份。
+    target_stamps = {n:([identity(p),source_stamps[n][1]] if n in source_stamps and points_to(p,master/n)
+                        else package_stamp(p)) for n,p in present.items()}
     keep, replace, add = [], [], []
     for name in names:
         p = present.get(name)
         if p is None:
+            if identity(destination/name):
+                raise ValueError(f"目标同名位置不是有效技能或大小写不一致，请先核对：{name}")
             add.append(name)
-        elif linked(p) or manifest(p) != manifest(master/name):
+        elif linked(p) or target_stamps[name][1] != source_stamps[name][1]:
             # 联接（指向当前主库或外部）与内容不同的副本都以当前主库整包覆盖，原条目备份到历史。
             replace.append(name)
         else:
@@ -111,9 +122,11 @@ def adopt_plan(hub, client):
         counts[CLIENTS[key][0]] = len(targets)
     adopt = dict(client=client, label=CLIENTS[client][0], keep=keep, replace=replace, add=add,
                  extra=extra, relink=[dict(id=k, label=CLIENTS[k][0], names=v) for k, v in relink.items()])
+    links = {k:{n:identity(hub.roots[k]/n) for n in ns} for k,ns in relink.items()}
     signature = hashlib.sha256(json.dumps(["adopt", client, str(master), str(destination), names,
-                                           keep, replace, add, extra, relink, skipped], sort_keys=True).encode()).hexdigest()
+                                           source_stamps,target_stamps,links,keep,replace,add,extra,skipped], sort_keys=True).encode()).hexdigest()
     return {"signature":signature, "counts":dict(counts), "names":names, "rows":[], "skipped":skipped,
+            "sourceStamps":source_stamps,"targetStamps":target_stamps,"linkIds":links,
             "external":0, "destination":str(destination), "fromPath":str(master), "adopt":adopt}
 
 
@@ -235,29 +248,40 @@ def adopt(hub, folder, record, preview, client):
     names = preview["names"]
     info = preview["adopt"]
     relink = {item["id"]: item["names"] for item in info["relink"]}
-    expected = {name: manifest(master/name) for name in names}
+    expected = preview["sourceStamps"]
     content = []
     for name in info["replace"] + info["add"]:
         item, staged = prepare_item(hub, folder, client, name)
+        if item["before"] != preview["targetStamps"].get(name,[None])[0]:
+            raise ValueError(f"目标目录已变化：{name}")
         copy_skill(master/name, staged)
-        if manifest(staged) != expected[name]:
+        if package_stamp(staged)[1] != expected[name][1]:
             raise RuntimeError(f"复制到新主库的内容不一致：{name}")
         content.append(item)
+    if adopt_plan(hub,client)["signature"] != preview["signature"]:
+        raise ValueError("暂存期间主库或目标发生变化，请重新预览。")
+    record["phase"]="packages"
     publish(hub, folder, record, content)
     links = []
     for key, targets in relink.items():
         for name in targets:
             item, staged = prepare_item(hub, folder, key, name)
+            if item["before"] != preview["linkIds"][key][name]:
+                raise ValueError(f"原共享关系已变化：{name}")
             stage_share(destination/name, staged)
             links.append(item)
+    if any(package_stamp(master/n)!=expected[n] for n in names):
+        raise ValueError("原主库内容发生变化，已停止切换。")
+    record["phase"]="links"
     publish(hub, folder, record, links)
     store, staged = prepare_item(hub, folder, "store", "active")
     staged.mkdir()
     (staged/"location.txt").write_text(str(destination), encoding="utf8")
+    record["phase"]="binding"
     publish(hub, folder, record, [store])
     check_library(hub.home, destination, hub.roots)
     for name in names:
-        if manifest(destination/name) != expected[name]:
+        if package_stamp(destination/name)[1] != expected[name][1]:
             raise RuntimeError(f"新主库内容核验失败：{name}")
     for key, targets in relink.items():
         for name in targets:
@@ -307,6 +331,10 @@ def execute(hub, op, names, signature, destination=None, client=None):
         record = {"title":f"{title} · {count} 项","kind":op,"status":"pending","items":[]}
         if op=="adopt":
             record["library"]=preview["destination"]
+            record["previousLibrary"]=str(hub.library)
+            record["previousIndependent"]=hub.independent
+            record["previousBinding"]=identity(hub.store/"active")
+            record["phase"]="staging"
         elif hub.independent and op=="remove":
             record["library"]=str(hub.library)
         hub.save(folder,record)

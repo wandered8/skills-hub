@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory(dir="work") as t:
                 current=json.loads(get('/health'))
                 break
             except URLError:time.sleep(.1)
-        assert current['app']=='skillhub-local-v11' and current['version']=='1.6.0'
+        assert current['app']=='skillhub-local-v12' and current['version']=='1.7.0'
         assert launch().wait(6)==0
         assert json.loads(get('/health'))['instance']==current['instance']
         js=Path("work/clients.cjs").read_text(encoding="utf8")
