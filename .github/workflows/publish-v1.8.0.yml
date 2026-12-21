@@ -1,0 +1,33 @@
+name: Publish Skill Hub v1.8.0
+on:
+  push:
+    branches: ['release/v1.8.0']
+permissions:
+  contents: write
+jobs:
+  release:
+    if: github.repository == 'wandered8/skills-hub' && github.event.created && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify Windows ZIP and publish only v1.8.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: wandered8/skills-hub
+          TARGET: 7c6f101dc93264d093c306072c52b927deb96011
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/commits/main --jq .sha)" = "$TARGET"
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/$GH_REPO/$TARGET/outputs/SkillHub-Windows.zip" -o SkillHub-Windows.zip
+          echo 'a82c085b5f4f10d54a5fb10f07d9ce2d1d527a40eec10c5a3ce307a8055de65a  SkillHub-Windows.zip' | sha256sum --check
+          cat > notes.md <<'END_NOTES'
+          ## Skill Hub v1.8.0
+          - 新增「开机自启」开关。开启后，当前 Windows 用户登录时将在后台运行服务，不弹出浏览器和命令窗口。默认关闭。
+          - 管理页、浏览器标签和收藏夹使用统一图标。仓库 assets/icon.ico 可用于 Windows 快捷方式。
+          - 升级后可在页面顶部开启自启。移动程序、卸载或切换 Python 前请先关闭自启。
+
+          支持 Windows 和 Python 3.13 及以上版本。首次安装请完整解压 SkillHub-Windows.zip，双击 Skill Hub.pyw。已有用户可点击“检查更新”。
+
+          SHA-256 · a82c085b5f4f10d54a5fb10f07d9ce2d1d527a40eec10c5a3ce307a8055de65a
+          END_NOTES
+          gh release create v1.8.0 SkillHub-Windows.zip --target "$TARGET" --latest --title "Skill Hub v1.8.0 · 开机自启与图标更新" --notes-file notes.md
