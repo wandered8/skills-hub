@@ -1,4 +1,6 @@
 """Skill Hub 本机浏览器服务，提供技能预览、整包替换、分发和回滚。"""
+import base64
+import winreg
 import hashlib
 import http.client
 import json
@@ -24,9 +26,9 @@ from update import check as check_update, prepare as prepare_update, apply as ap
 # 固定回环地址只供当前电脑的浏览器访问，不在局域网公开。
 HOST, PORT = "127.0.0.1", 18761
 # 启动器通过协议版本判断是否复用服务，避免新版网页操作旧服务。
-APP_ID = "skillhub-local-v12"
+APP_ID = "skillhub-local-v13"
 # 程序版本号，与 GitHub Release 标签对应，用于前端展示和检查更新。
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 BASE = Path(__file__).resolve().parent
 FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
          "/transfer.js": ("transfer.js","text/javascript"),
@@ -34,6 +36,59 @@ FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascrip
          "/update.js": ("update.js","text/javascript"),
          "/editor.js": ("editor.js", "text/javascript"), "/editor.css": ("editor.css", "text/css"),
          "/style.css": ("style.css", "text/css")}
+
+
+# 当前用户登录项，只管理本程序生成的命令，不接收网页传来的路径。
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_NAME = "Skill Hub"
+
+
+def startup_command():
+    """固定无窗口解释器与本机入口，登录时不打开网页。"""
+    python = Path(sys.executable).with_name("pythonw.exe")
+    script = BASE / "Skill Hub.pyw"
+    return f'"{python}" -B -X utf8 "{script}" --background --login'
+
+
+def startup_setting(data):
+    """读取或显式切换当前用户登录项，保护同名外部启动项和其他安装位置。"""
+    write = "enabled" in data
+    if set(data) - {"enabled"} or write and type(data["enabled"]) is not bool:
+        raise ValueError("开机启动参数无效。")
+    command = startup_command()
+    if write and data["enabled"]:
+        if len(command.encode("utf-16le")) > 518:
+            raise ValueError("启动路径过长，请移到较短的固定路径。")
+        if not Path(sys.executable).with_name("pythonw.exe").is_file() or not (BASE/"Skill Hub.pyw").is_file():
+            raise ValueError("找不到 pythonw.exe 或 Skill Hub.pyw。")
+    access = winreg.KEY_QUERY_VALUE | (winreg.KEY_SET_VALUE if write else 0)
+    try:
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, access)
+    except FileNotFoundError:
+        if not data.get("enabled"):
+            return {"enabled":False}
+        key = winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, access)
+    with key:
+        try:
+            existing = winreg.QueryValueEx(key, RUN_NAME)
+        except FileNotFoundError:
+            existing = None
+        if existing is not None and existing != (command, winreg.REG_SZ):
+            raise ValueError("同名启动项指向其他位置，已保留原设置。请先在原安装位置关闭自启。")
+        if write and data["enabled"] != bool(existing):
+            if data["enabled"]:
+                winreg.SetValueEx(key, RUN_NAME, 0, winreg.REG_SZ, command)
+            else:
+                winreg.DeleteValue(key, RUN_NAME)
+            state = startup_setting({})
+            if state["enabled"] != data["enabled"]:
+                raise RuntimeError("启动项核验失败，请刷新。")
+            return state
+        return {"enabled":bool(existing)}
+
+
+# 从 assets/icon.ico 的 64 像素图层内嵌，兼容旧版更新器的固定文件清单。
+BRAND_PNG = base64.b64decode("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")
 
 
 def choose_folder(library=False):
@@ -285,6 +340,8 @@ class Manager:
 
     def action(self, route, data):
         """执行已经预览的操作，不接受浏览器提供的文件路径或命令。"""
+        if route == "/api/startup":
+            return startup_setting(data)
         target=data.get("target","intl") if route in (
             "/api/list","/api/matrix","/api/share","/api/choose","/api/install","/api/plan","/api/execute","/api/targets","/api/ignore") else "intl"
         if target=="auto" and route=="/api/list":
@@ -406,7 +463,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/health":
             return self.send({"app":APP_ID,"version":VERSION,"instance":self.server.instance})
         if self.path == "/favicon.ico":
-            return self.send(b"",204)
+            return self.send(BRAND_PNG, mime="image/png")
         if self.path not in FILES:
             return self.send({},404)
         file, mime = FILES[self.path]
@@ -491,7 +548,7 @@ def existing_service(port):
     if app == APP_ID and version == VERSION:
         return True
     # 旧协议或同协议旧版本（磁盘文件已更新但旧进程仍在运行）都需要交接退出。
-    if app != APP_ID and app not in ("skillhub-local-v1","skillhub-local-v2","skillhub-local-v3","skillhub-local-v4","skillhub-local-v5","skillhub-local-v6","skillhub-local-v7","skillhub-local-v8","skillhub-local-v9","skillhub-local-v10","skillhub-local-v11"):
+    if app != APP_ID and app not in ("skillhub-local-v1","skillhub-local-v2","skillhub-local-v3","skillhub-local-v4","skillhub-local-v5","skillhub-local-v6","skillhub-local-v7","skillhub-local-v8","skillhub-local-v9","skillhub-local-v10","skillhub-local-v11","skillhub-local-v12"):
         raise ValueError("未知本机服务。")
     page = request("/")
     match = re.search(rb'<meta name="session" content="([0-9a-f]{64})">', page)
@@ -543,6 +600,8 @@ def main():
     try:
         server = start_server(port, preview)
     except (OSError, ValueError, http.client.HTTPException) as exc:
+        if "--login" in sys.argv:
+            raise
         import ctypes
         ctypes.windll.user32.MessageBoxW(None, f"启动本机服务失败（端口 {port}）。\n{exc}","Skill Hub",16)
         return

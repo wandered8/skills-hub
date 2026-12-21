@@ -14,8 +14,12 @@ def launch():
         import server
         server.main()
     except ImportError as exc:
+        if "--login" in sys.argv:
+            return
         ctypes.windll.user32.MessageBoxW(None, f"缺少组件 {exc.name}。请完整解压程序后重试。", "Skill Hub", 16)
     except (OSError, ValueError, RuntimeError) as exc:
+        if "--login" in sys.argv:
+            return
         ctypes.windll.user32.MessageBoxW(None, str(exc), "Skill Hub 启动失败", 16)
 
 

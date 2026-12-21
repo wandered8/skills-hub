@@ -6,7 +6,7 @@
 
 在一个**公共技能库**中维护完整技能包，再通过 Windows 目录联接（Junction）按需共享给多个客户端；支持整包更新、按客户端忽略比对、选择性共享/收录、批量回滚，以及用户级全局提示词的统一编辑与回滚。程序只在本机回环地址运行，数据全部保存在本机。
 
-> 当前版本：`v1.7.0`（协议版本 `skillhub-local-v12`）；仅支持 Windows。
+> 当前版本：`v1.8.0`（协议版本 `skillhub-local-v13`）；仅支持 Windows。
 
 ## 功能特性
 
@@ -49,7 +49,7 @@
 1. 从 [Releases](https://github.com/wandered8/skills-hub/releases/latest) 下载 `SkillHub-Windows.zip`（仓库内同步保留一份：[`outputs/SkillHub-Windows.zip`](outputs/SkillHub-Windows.zip)），完整解压到本机固定文件夹，保留整个 `SkillHub` 目录，请勿从压缩包内直接运行。
 2. 环境要求：Windows + 完整版 CPython（含 Tcl/Tk、`python.exe`、`pythonw.exe`），最低 3.13（已验证 3.14）。无需安装第三方 Python 包。
 3. 双击 `Skill Hub.pyw`，默认浏览器会打开 <http://127.0.0.1:18761/>。若文件被编辑器打开，可右键用 `pythonw.exe` 打开，或使用备用入口 `启动技能管理.cmd`。
-4. 关闭标签页后服务继续运行；右上角"重启服务"会重新加载程序并刷新页面，电源按钮停止服务。"检查更新"可在页面内下载并升级到 GitHub 上的新版本，更新完成后自动重启并刷新。程序不会自行设置开机启动。
+4. 关闭标签页后服务继续运行；右上角"重启服务"会重新加载程序并刷新页面，电源按钮停止服务。"检查更新"可在页面内下载并升级到 GitHub 上的新版本，更新完成后自动重启并刷新。默认关闭开机自启。在顶部打开 **开机自启** 并确认后，当前 Windows 用户登录时将静默运行服务，不弹出浏览器。此设置使用当前用户 Run 注册表中的 Skill Hub 项。停止服务不取消自启，关闭自启也不停止当前服务。移动、删除程序或更换 Python 前请先关闭自启。
 
 更完整的操作说明见 [`outputs/SkillHub/使用说明.md`](outputs/SkillHub/使用说明.md)。
 

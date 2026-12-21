@@ -319,11 +319,37 @@ document.addEventListener('keydown',e=>{if(e.key==='/'&&!document.querySelector(
 // 新静态页面可能先于旧进程更新，禁止把新目标发给只识别国际版的旧服务。
 window.addEventListener('DOMContentLoaded',()=>run(async()=>{
   const info=await (await fetch('/health')).json();
-  if(info.app!=='skillhub-local-v12'||info.version!==VERSION){
+  if(info.app!=='skillhub-local-v13'||info.version!==VERSION){
     connection('需要更新服务',false);
     document.querySelectorAll('button:not(#stop),select,input').forEach(el=>el.disabled=true);
     warning('旧版服务仍在运行。请双击 Skill Hub 快捷方式或 Skill Hub.pyw 切换到新版，随后使用新打开的页面。');
     return;
   }
   await refresh();
+  if(!preview)await loadStartup();
 }));
+
+// 独立读取启动项，注册表不可用时仍允许管理技能。
+async function loadStartup(data={}){
+  const control=$('startup');
+  control.disabled=true;
+  try{
+    const {enabled}=await api('startup',data);
+    control.setAttribute('aria-checked',String(enabled));
+    control.title=enabled?'已开启，登录 Windows 后静默启动':'登录 Windows 后自动在后台运行';
+    control.disabled=false;
+    if('enabled' in data)toast(enabled?'已开启开机自启':'已关闭开机自启，当前服务继续运行');
+  }catch(e){
+    control.title=e.message;
+    control.classList.add('unavailable');
+    if('enabled' in data)throw e;
+  }
+}
+$('startup').onclick=()=>{
+  if(busy||preview)return;
+  const enable=$('startup').getAttribute('aria-checked')!=='true';
+  ask(enable?'开启开机自启？':'关闭开机自启？',enable?
+    '<p>仅为当前 Windows 用户设置。登录后在后台运行，不打开浏览器或命令窗口。移动程序前请先关闭自启。</p>':
+    '<p>下次登录后需手动启动，当前服务会继续运行。</p>',
+    enable?'确认开启':'确认关闭',()=>run(()=>loadStartup({enabled:enable})));
+};

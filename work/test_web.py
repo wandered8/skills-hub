@@ -43,6 +43,38 @@ class BrowserApi(unittest.TestCase):
         self.assertEqual(pack["added"],1)
         return {"revision":self.revision,"ticket":pack["ticket"]}
 
+    def test_login_switch(self):
+        """只操作替身注册表，验证读写、冲突、预览限制和固定路径。"""
+        values={}
+        def query(key,name):
+            if name not in values:
+                raise FileNotFoundError()
+            return values[name]
+        with patch.object(server,"winreg") as reg:
+            reg.QueryValueEx.side_effect=query
+            reg.SetValueEx.side_effect=lambda k,n,z,t,v: values.update({n:(v,t)})
+            reg.DeleteValue.side_effect=lambda k,n:values.pop(n)
+            self.assertFalse(self.post("startup")["enabled"])
+            self.post("startup",{"enabled":"true"},400)
+            self.post("startup",{"enabled":True,"path":"bad"},400)
+            self.post("startup",{"enabled":True},403,Origin="https://example.invalid")
+            self.assertTrue(self.post("startup",{"enabled":True})["enabled"])
+            self.assertIn('Skill Hub.pyw" --background --login',values[server.RUN_NAME][0])
+            self.assertFalse(self.post("startup",{"enabled":False})["enabled"])
+            values[server.RUN_NAME]=("other",reg.REG_SZ)
+            self.post("startup",{"enabled":False},400)
+            self.assertEqual(values[server.RUN_NAME][0],"other")
+            self.server.preview=True
+            self.post("startup",{"enabled":True},403)
+
+    def test_brand_png(self):
+        conn=http.client.HTTPConnection("127.0.0.1",self.server.server_port)
+        conn.request("GET","/favicon.ico")
+        response=conn.getresponse()
+        self.assertEqual(response.status,200)
+        self.assertTrue(response.read().startswith(b"\x89PNG"))
+        conn.close()
+
     def test_full_replace_and_restore(self):
         payload=self.prepare()
         self.post("install",payload)
