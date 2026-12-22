@@ -26,8 +26,9 @@ function renderStorage(data){
   $('summary').textContent=domesticSource()?'国内版正在提供主库文件。选择技能后可同步给其他客户端。':library?'统一维护整包，已共享的客户端同时更新。':'对比'+(independent?'公共库':'国内版主库')+'与当前客户端，独立副本可单独管理。';
   $('masterCol').textContent=library?'共享范围':independent?'公共库':'国内版主库';
   $('clientCol').textContent=library?'文件更新日':labels[target];
-  $('migrate').hidden=independent;
-  $('migrate').textContent=data.noSource?'创建公共库':'启用公共库';
+  if(data.agentsRoot)$('storageHint').textContent='Codex、OpenCode、DeepSeek Harness 和 Antigravity 直接读取公共目录。WorkBuddy 两个版本按需联接，专属技能保留在各端。';
+  $('migrate').hidden=independent&&data.agentsRoot;
+  $('migrate').textContent=independent?'切换到 ~/.agents/skills':data.noSource?'创建公共库':'启用公共库';
   $('pickRoot').disabled=$('migrate').disabled=preview;
   const candidates=readyPlatforms().filter(c=>c.id!==masterClient);
   $('pickMaster').hidden=!candidates.length;
@@ -46,7 +47,7 @@ function renderStorage(data){
   }
 }
 function skillRow(r){
-  const master=sourceView(),enabled=r.status!=='仅拟用目录';
+  const master=sourceView(),enabled=!['仅拟用目录','原生共享','外部托管','本端同名'].includes(r.status);
   const check='<input type="checkbox" aria-label="选择 '+esc(r.name)+'" value="'+esc(r.name)+'" '+(checked.has(r.name)?'checked ':'')+(enabled&&!preview?'':'disabled')+'>';
   const peers=readyPlatforms().filter(c=>c.id!==masterClient).length;
   const first=master&&!pendingLibrary()?r.consumers.length+' / '+peers+(domesticSource()?' 个其他客户端':' 个客户端'):esc(r.cn||'—');
@@ -61,11 +62,11 @@ function skillSources(r,idx){
     return route('WorkBuddy 国内版',r.cn,'folder')+route('拟用公共目录',r.intl,'folder')+'<div class="note">'+tip[idx]+'</div>';
   }
   const master=sourceView();
-  const locations=master?readyPlatforms().filter(c=>c.id!==target&&c.id!==masterClient).map(c=>route(c.label,r.consumers.includes(c.id)?'已共享':'未连接','link')).join(''):
+  const locations=master?readyPlatforms().filter(c=>c.id!==target&&c.id!==masterClient).map(c=>route(c.label,r.native?.includes(c.id)?'原生共享':r.consumers.includes(c.id)?'已共享':'未连接','link')).join(''):
     route(independent?'公共库':'WorkBuddy 国内版',r.cn,'folder')+route(labels[target],r.intl,'globe');
-  const tip=r.status==='已暂存'?'独立包已暂存，打开开关可恢复。全部对齐会跳过此项。':master?'整包更新会应用到所有已共享的客户端。独立副本保持原样。':r.status==='本端独有'?'主库未收录此项。可选择其他客户端同步，全部对齐会保留此项。':hints[idx].replace('国内版主库',independent?'公共库':'国内版主库');
+  const tip=r.status==='原生共享'?'客户端直接读取公共目录，无需创建联接。':r.status==='外部托管'?'该入口由外部程序维护，对齐时保留。':r.status==='本端同名'?'本端存在同名入口，自动对齐会保留它。':r.status==='已暂存'?'独立包已暂存，打开开关可恢复。全部对齐会跳过此项。':master?'整包更新会应用到所有已共享的客户端。独立副本保持原样。':r.status==='本端独有'?'主库未收录此项。可选择其他客户端同步，全部对齐会保留此项。':hints[idx].replace('国内版主库',independent?'公共库':'国内版主库');
   const locked=target===masterClient;
-  const remove=r.status!=='已暂存'&&!domesticSource()&&!locked&&(master||r.intl)?'<button class="remove" id="remove" '+(preview?'disabled':'')+'>'+(master?'从公共库删除':'从此客户端移除')+'</button>':'';
+  const remove=!['已暂存','外部托管','原生共享','本端同名'].includes(r.status)&&!domesticSource()&&!locked&&(master||r.intl)?'<button class="remove" id="remove" '+(preview?'disabled':'')+'>'+(master?'从公共库删除':'从此客户端移除')+'</button>':'';
   const publish=!locked&&!canSend(r)&&actionable(r)?'<button class="primary" id="share">'+icon(symbols[idx])+(idx===3?'归档此项':'分发此项')+'</button>':'';
   const send=canSend(r)?'<button class="primary" id="sendSkill" '+(preview?'disabled':'')+'>'+icon('send')+(independent&&!master?'加入公共库 / 同步':'同步到其他客户端')+'</button>':'';
   const update='<button id="update">'+icon('box')+'整包更新</button>';
@@ -122,7 +123,7 @@ $('checkPage').onchange=e=>{
   selectionState();
 };
 function undoHint(kind){
-  const hints={matrix:'将整批撤回新增联接，并恢复被替换的独立副本。客户端启用配置不变。',pause:'恢复独立包之前的存放位置。',transfer:'将恢复同步前的客户端目录和公共库状态，未选客户端保持原样。',migrate:'恢复原主库设置和客户端联接，复制到新目录的文件会保留。',adopt:'恢复原主库位置和客户端联接，新主库中的同名包将恢复原状，切换时补入的包会撤回。',remove:'恢复原目录和对应联接。如果位置已经被占用，回滚会停止。',prompt:'恢复原提示词。此次新建的提示词文件也将撤销。',enable:'恢复该技能原有的启用配置，并撤回本批次新增的联接。'};
+  const hints={matrix:'将整批撤回新增联接，并恢复被替换的独立副本。客户端启用配置不变。',pause:'恢复独立包之前的存放位置。',transfer:'将恢复同步前的客户端目录和公共库状态，未选客户端保持原样。',migrate:'恢复原主库设置和客户端联接，迁入 ~/.agents/skills 时会撤回本批新增包，其他迁移保留复制文件。',adopt:'恢复原主库位置和客户端联接，新主库中的同名包将恢复原状，切换时补入的包会撤回。',remove:'恢复原目录和对应联接。如果位置已经被占用，回滚会停止。',prompt:'恢复原提示词。此次新建的提示词文件也将撤销。',enable:'恢复该技能原有的启用配置，并撤回本批次新增的联接。'};
   return '<p>'+(hints[kind]||'将恢复原目录和原联接，撤回的版本保留在历史目录。')+'</p>';
 }
 // 先由服务端生成受影响清单，再用一次性凭据提交相同范围。
@@ -147,7 +148,11 @@ function planChange(op,names,pick=false,client=null,toggle=false){
     }else if(migrate){
       title=independent?'更换公共目录':'启用公共库';
       label='核验并切换';
-      if(!independent&&!plan.names.length&&!plan.skipped.length){
+      if(plan.agents){
+        body='<p>目标　'+esc(plan.destination)+'</p><p>迁移 '+plan.names.length+' 项。原生客户端将直接读取公共目录，旧的重复入口会归档。WorkBuddy 等客户端的已有共享联接会改指新目录。</p>'+impact+
+          fileList('保留在原位的独有、外部或忽略项',plan.skipped)+fileList('优先使用公共目录现有外部版本，原包归档',plan.reuse)+
+          '<div class="note">所有支持公共目录的客户端均可发现这些技能。请先退出相关客户端，迁移可按批次回滚。</div>';
+      }else if(!independent&&!plan.names.length&&!plan.skipped.length){
         title='创建空白公共库';
         label='确认创建';
         body='<p>公共目录　'+esc(plan.destination)+'</p><div class="note">创建后可导入技能或从其他客户端收录。此操作不会创建或修改客户端目录。</div>';

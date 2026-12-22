@@ -22,19 +22,19 @@ class Portable(unittest.TestCase):
         ticket = self.plan()
         self.assertFalse(self.app.hub.cn.exists())
         self.assertEqual(ticket["names"],[])
-        self.assertEqual(Path(ticket['destination']),self.home/'SharedSkills')
+        self.assertEqual(Path(ticket['destination']),self.home/'.agents/skills')
         self.call('/api/execute',dict(target='library',ticket=ticket['ticket']))
         self.assertFalse(self.app.hub.cn.exists())
         current = self.call('/api/list',dict(target='auto'))
         self.assertTrue(current["independent"])
         self.assertEqual(current["rows"],[])
-        self.assertTrue((self.home/'SharedSkills').is_dir())
+        self.assertTrue((self.home/'.agents/skills').is_dir())
         self.call('/api/undo',dict(id=current['history'][0]['id']))
         self.assertFalse(Hub(self.home).independent)
 
     def test_no_unrelated_dir(self):
-        (self.home/'SharedSkills').mkdir()
-        note=self.home/'SharedSkills'/'keep.txt'
+        (self.home/'.agents/skills').mkdir(parents=True)
+        note=self.home/'.agents/skills'/'keep.txt'
         note.write_text('keep')
         with self.assertRaises(ValueError):self.plan()
         self.assertEqual(note.read_text(),'keep')

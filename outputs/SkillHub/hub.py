@@ -27,6 +27,10 @@ CLIENTS = {
 }
 
 
+# 这些客户端原生扫描用户级公共目录，无需再次联接。
+NATIVE_CLIENTS = frozenset(("codex", "agy", "opencode", "dsh"))
+
+
 def safe_path(home, path):
     """限定在个人目录内，禁止通过上层目录联接或硬链接写入其他应用。"""
     current = home
@@ -69,7 +73,9 @@ def normalize_skill_path(value):
 
 def codex_skill_path(home, name):
     """返回 Codex 配置中该技能对应的 SKILL.md 入口路径。"""
-    return home / ".codex" / "skills" / name / "SKILL.md"
+    local = home / ".codex" / "skills" / name / "SKILL.md"
+    shared = home / ".agents" / "skills" / name / "SKILL.md"
+    return shared if not local.is_file() and shared.is_file() else local
 
 
 def codex_skill_key(home, name):
@@ -340,7 +346,7 @@ def toggle_plan(hub, name, enabled, distribute=False):
     scan = hub.scan()
     if name not in scan:
         raise ValueError("未找到所选技能。")
-    missing = not (hub.dest / name / "SKILL.md").is_file()
+    missing = scan[name] != "原生共享" and not (hub.dest / name / "SKILL.md").is_file()
     if distribute and (not enabled or not missing or scan[name]!="待分发" or hub.source_view or identity(hub.dest/name)):
         raise ValueError("分发范围变化，请重新确认。")
     if missing and not distribute:
@@ -634,7 +640,7 @@ class Hub:
         self.library, self.independent = read_location(home,self.store,self.roots)
         self.history = self.store / "history"
         self.previous_history = self.intl.parent / "skill-hub-history"
-        self.roots.update(library=self.library, store=self.store)
+        self.roots.update(library=self.library, store=self.store, agents=home/".agents"/"skills")
         self.dest = self.roots[target]
         # 忽略规则跟随客户端，换盘、启用或回滚公共库时仍可恢复比对。
         self.ignore_file = self.store / "ignored.json"
@@ -743,6 +749,15 @@ class Hub:
         safe_path(self.home,root)
         return {valid(p.name) for p in root.iterdir()} if root.is_dir() else set()
 
+    def native(self, key):
+        """识别由公共目录直接供给的客户端，保留旧主库的联接行为。"""
+        return self.master == self.roots["agents"] and key in NATIVE_CLIENTS
+
+    def protected(self, path):
+        """公共模式下保留第三方联接，禁止对齐覆盖其安装入口。"""
+        return (self.master == self.roots["agents"] and identity(path) and linked(path)
+                and not points_to(path, self.master/path.name))
+
     def scan(self):
         """生成只读预览，跳过无关目录，标记有冲突的同名目录。"""
         self.check_roots()
@@ -757,7 +772,7 @@ class Hub:
                     continue
                 valid(p.name)
                 if root == master:
-                    if master == self.library and linked(p):
+                    if master == self.library and master != self.roots["agents"] and linked(p):
                         raise ValueError(f"独立库不接受外部联接：{p.name}")
                     if skill_name(p) != p.name:
                         raise ValueError(f"主库目录名与技能 name 不一致：{p.name}")
@@ -770,10 +785,16 @@ class Hub:
         result = {}
         for name in sorted(cn | intl):
             src, dst = master / name, self.dest / name
-            if self.source_view:
+            if self.protected(dst):
+                state = "外部托管"
+            elif self.source_view:
                 state = "已共享" if self.consumers(name, master) else ("待分发" if self.independent else "本端独有")
             elif name not in cn:
                 state = "仅国际版" if self.target == "intl" and master == self.cn else "本端独有"
+            elif self.native(self.target) and not identity(dst):
+                state = "原生共享"
+            elif self.native(self.target) or (master == self.roots["agents"] and name in intl and not points_to(dst,src)):
+                state = "本端同名"
             elif name not in intl:
                 if identity(dst):
                     raise RuntimeError(f"同名位置被非技能文件或损坏的链接占用：{dst}")
@@ -859,8 +880,10 @@ class Hub:
             if not self.independent or not TX.fullmatch(folder.name):
                 raise ValueError("主库未绑定或批次异常。")
             check_library(self.home,self.library,self.roots)
-            folder = self.library / ".skillhub" / folder.name
-            safe_path(self.library,folder)
+            # 公共扫描目录内不存放历史副本，以免客户端递归发现旧技能。
+            if self.library != self.roots["agents"]:
+                folder = self.library / ".skillhub" / folder.name
+                safe_path(self.library,folder)
         else:
             safe_path(self.home, self.roots[key])
         active = self.roots[key] / name
@@ -961,6 +984,14 @@ class Hub:
                     raise ValueError("未找到所选技能。")
             for name in ([selected] if selected else current):
                 state = current.get(name)
+                if state in ("外部托管", "本端同名") or (source and self.protected(master/name)):
+                    if selected:
+                        raise ValueError("请保留外部托管或本端同名技能。")
+                    continue
+                if self.native(self.target):
+                    if source and identity(self.dest/name):
+                        raise ValueError("请先核对本端独立技能。")
+                    continue
                 if state == "已暂存":
                     if selected:
                         raise ValueError("请先恢复已暂存的本端技能。")
@@ -1014,7 +1045,7 @@ class Hub:
                         new.rename(active)
                 result = self.scan()
                 for key, name, action in jobs:
-                    if self.source_view:
+                    if self.source_view or self.native(self.target):
                         if name not in result or skill_name(master / name) != name:
                             raise RuntimeError(f"主库核验失败：{name}")
                     elif action == "archive":

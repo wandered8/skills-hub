@@ -9,6 +9,10 @@ import server
 
 class Clients(unittest.TestCase):
     def setUp(self):
+        # 此组回归测试覆盖原有独立目录模式，原生公共目录另有专门用例。
+        legacy = patch("storage.default_library", lambda home: home/"SharedSkills")
+        legacy.start()
+        self.addCleanup(legacy.stop)
         self.files=test_hub.Tests()
         self.files.setUp()
         self.addCleanup(self.files.doCleanups)

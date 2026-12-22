@@ -73,7 +73,7 @@ function renderMatrix(){
   $('matrixBody').innerHTML=matrixRows().map(name=>'<tr><th scope="row"><label>'+box('skill',name,matrixNames.has(name))+esc(name)+'</label></th>'+
     clients.map(c=>{
       const cell=c.cells[name],send=distributable(cell),s=cell.state;
-      const tone=({'主库':'violet','已共享':'green','独立副本':'amber','未安装':'blue','目录冲突':'red'})[s]||'';
+      const tone=({'主库':'violet','已共享':'green','原生共享':'green','本端同名':'amber','独立副本':'amber','未安装':'blue','目录冲突':'red'})[s]||'';
       const action=send?'预览分发':'查看技能';
       const disabled=['已忽略','目录冲突'].includes(s)||(send&&preview);
       return '<td><button class="'+tone+'" data-client="'+c.id+'" data-name="'+esc(name)+'" title="'+(disabled?s:action)+'" aria-label="'+

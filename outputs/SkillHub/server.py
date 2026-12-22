@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from hub import Hub, CLIENTS, CONFIG_CLIENTS, manifest, identity, linked, skill_name, valid, client_ready, enable_map, toggle_plan, toggle_execute, pause_plan, pause_execute, workbuddy_overrides
-from library import plan, execute
+from library import plan, execute, agents_selection
 from storage import check_library
 from transfer import matrix_view, matrix_plan, matrix_execute, choices, preview_transfer, transfer
 from prompts import listing, legacy, save_prompts
@@ -28,7 +28,7 @@ HOST, PORT = "127.0.0.1", 18761
 # 启动器通过协议版本判断是否复用服务，避免新版网页操作旧服务。
 APP_ID = "skillhub-local-v13"
 # 程序版本号，与 GitHub Release 标签对应，用于前端展示和检查更新。
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 BASE = Path(__file__).resolve().parent
 FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
          "/transfer.js": ("transfer.js","text/javascript"),
@@ -156,11 +156,13 @@ class Manager:
         hub = self.hub
         scan = {name:"待复制" for name in Hub(hub.home,"cn").scan()} if identity(hub.cn) else {}
         root = check_library(hub.home,hub.library,hub.roots)
+        if root == hub.roots["agents"]:
+            scan = {n:"待复制" for n in agents_selection(hub, scan)}
         if root.is_dir():
             for folder in root.iterdir():
                 if hub.skips("cn",folder.name):
                     continue
-                if folder.name.startswith(".") or linked(folder) or not folder.is_dir():
+                if folder.name.startswith(".") or (linked(folder) and root != hub.roots["agents"]) or not folder.is_dir():
                     continue
                 entry = folder / "SKILL.md"
                 if not identity(entry) or linked(entry) or not entry.is_file():
@@ -213,15 +215,19 @@ class Manager:
                 rows.append(dict(name=name, status=status, cn=origin(a), consumers=[],
                                  intl="待复制" if root == a else "已有目录", present=None, enabled=None, **metadata(root)))
                 continue
-            root = b if status in ("仅国际版", "本端独有") else a
+            root = b if status in ("仅国际版", "本端独有", "外部托管", "本端同名") else a
             if status=="已暂存":
                 root=self.hub.pause_paths(self.hub.target,name,True)[0]
             consumers = self.hub.consumers(name,self.hub.master) if a.is_dir() else []
             # 当前客户端目录中是否存在该技能；启用状态读取客户端自身配置，目录不存在时视为未启用。
-            present = (b / "SKILL.md").is_file()
+            present = status == "原生共享" or (b / "SKILL.md").is_file()
+            native = [key for key in CLIENTS if self.hub.native(key) and client_ready(self.hub.home,key)
+                      and not identity(self.hub.roots[key]/name)] if a.is_dir() else []
+            if native and self.hub.source_view and status == "待分发":
+                status = "已共享"
             enabled = (present and state_map.get(name, True)) if self.hub.target in CLIENTS else None
-            rows.append(dict(name=name, status=status, cn=origin(a), consumers=consumers,
-                             intl="主库联接" if status=="已共享" and not self.hub.source_view else origin(b),
+            rows.append(dict(name=name, status=status, cn=origin(a), consumers=consumers + native, native=native,
+                             intl="原生共享" if status=="原生共享" else "主库联接" if status=="已共享" and not self.hub.source_view else origin(b),
                              present=present if self.hub.target in CLIENTS else None,
                              enabled=enabled, manual=overrides.get(name)=="user-invocable-only", **metadata(root)))
         return {"rows": rows, "revision": revision, "history": self.history(),
@@ -230,6 +236,7 @@ class Manager:
                 "clients":[{"id":key,"label":CLIENTS[key][0],"ready":client_ready(self.hub.home,key),
                             "path":"~/" + CLIENTS[key][1] + "/skills"} for key in CLIENTS],
                 "masterClient":next((key for key in CLIENTS if self.hub.roots[key] == self.hub.master), None),
+                "agentsRoot":self.hub.library==self.hub.roots["agents"],
                 "noSource":not self.hub.independent and not identity(self.hub.cn),
                 "ignored":self.hub.ignored.get(self.hub.comparison_client,[]),
                 "independent":self.hub.independent, "library":str(self.hub.library), "target":self.hub.target,
@@ -314,12 +321,14 @@ class Manager:
                     return {"cancelled":True}
                 destination=Path(selected)
             else:
-                destination=self.hub.library
+                destination=self.hub.roots["agents"] if self.hub.independent else self.hub.library
         info=plan(self.hub,op,names,destination)
         token=secrets.token_hex(24)
         self.proposal=(token,time.monotonic(),self.hub.target,op,names,info["signature"],destination)
         return {"ticket":token, "names":info["names"], "counts":info["counts"], "skipped":info["skipped"],
                 "destination":str(destination or self.hub.dest),"external":info["external"],
+                "agents":info["agents"] is not None,
+                "reuse":[n for n,v in (info["agents"] or {}).items() if v[2]],
                 "fromPath":str(self.hub.master)}
 
     def update_action(self, route, data):

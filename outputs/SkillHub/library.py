@@ -3,7 +3,7 @@ import hashlib
 import json
 from collections import Counter
 
-from hub import CLIENTS, package_stamp, copy_skill, identity, linked, manifest, points_to, safe_path, skill_name, stage_share, valid
+from hub import NATIVE_CLIENTS, CLIENTS, package_stamp, copy_skill, identity, linked, manifest, points_to, safe_path, skill_name, stage_share, valid
 from storage import check_library, check_destination, seed_library
 
 
@@ -130,11 +130,43 @@ def adopt_plan(hub, client):
             "external":0, "destination":str(destination), "fromPath":str(master), "adopt":adopt}
 
 
+def agents_selection(hub, names):
+    """仅迁移客户端已共享的包，独立库中的普通包则全部保留为公共技能。"""
+    client_source = any(hub.master == hub.roots[k] for k in CLIENTS)
+    return [n for n in names if not linked(hub.master/n)
+            and (not client_source or hub.consumers(n, hub.master))]
+
+
+def agents_stamps(hub, destination, names):
+    """绑定源包与目标指纹。同名外部入口仅在说明一致且不依赖旧主库时复用。"""
+    stamps = {}
+    if destination.exists():
+        for p in destination.iterdir():
+            if p.name.startswith(".") or p.name == "desktop.ini":
+                continue
+            if not p.is_dir() or skill_name(p) != valid(p.name):
+                raise ValueError(f"公共目录存在无法识别的条目：{p.name}")
+    for name in names:
+        valid(name)
+        source, target = hub.master/name, destination/name
+        before, existing = package_stamp(source), package_stamp(target)
+        external = bool(existing and linked(target))
+        if external:
+            resolved = target.resolve(strict=True)
+            if (resolved.is_relative_to(hub.master) or resolved.is_relative_to(destination)
+                    or (source/"SKILL.md").read_bytes() != (target/"SKILL.md").read_bytes()):
+                raise ValueError(f"外部入口存在冲突：{name}")
+        elif existing and before[1] != existing[1]:
+            raise ValueError(f"公共目录同名包内容不一致：{name}")
+        stamps[name] = (before, existing, external)
+    return stamps
+
+
 def plan(hub, op, names=None, destination=None, client=None):
     """生成迁移、删除或切换客户端主库的清单，删除范围限定为当前视图。"""
     if op == "adopt":
         return adopt_plan(hub, client)
-    skipped = []
+    skipped, agents = [], None
     if op == "migrate":
         destination=check_library(hub.home, destination or hub.library,hub.roots)
         if destination in {hub.roots[k] for k in CLIENTS} and destination != hub.library:
@@ -156,12 +188,18 @@ def plan(hub, op, names=None, destination=None, client=None):
                 skipped.append(p.name)
             elif p.is_dir() and (p/"SKILL.md").is_file():
                 names.append(p.name)
+        if destination == hub.roots["agents"]:
+            shared = agents_selection(hub, names)
+            skipped.extend(set(names) - set(shared))
+            names = shared
+            agents = agents_stamps(hub, destination, names)
         names.sort()
         skipped.sort()
         for name in names:
             if skill_name(hub.master/name)!=valid(name) or (hub.independent and linked(hub.master/name)):
                 raise ValueError(f"请核对主库技能名称和来源：{name}")
-        check_destination(destination,names,skipped)
+        if agents is None:
+            check_destination(destination,names,skipped)
     elif op == "remove":
         if hub.source_view and not hub.independent:
             raise ValueError("国内版仍提供主库文件，请先启用公共库再单独移除国内版技能。")
@@ -172,6 +210,8 @@ def plan(hub, op, names=None, destination=None, client=None):
         scan = hub.scan()
         if any(name not in scan or not (hub.dest/name/"SKILL.md").is_file() for name in names):
             raise ValueError("所选技能已不在当前目录，请刷新。")
+        if any(hub.protected(hub.dest/n) for n in names):
+            raise ValueError("外部托管的入口由安装程序维护。")
         names = sorted(set(names))
     else:
         raise ValueError("无效的主库操作。")
@@ -179,9 +219,9 @@ def plan(hub, op, names=None, destination=None, client=None):
     if op == "remove" and hub.target != "library":
         for row in rows:
             row["clients"] = [hub.target]
-    signature = hashlib.sha256(json.dumps([op,hub.target,str(hub.master),str(destination),rows,skipped],sort_keys=True).encode()).hexdigest()
+    signature = hashlib.sha256(json.dumps([op,hub.target,str(hub.master),str(destination),rows,skipped,agents],sort_keys=True).encode()).hexdigest()
     counts = Counter(CLIENTS[k][0] for row in rows for k in row["clients"])
-    return {"signature":signature, "counts":dict(counts), "names":names, "rows":rows, "skipped":skipped,
+    return {"signature":signature, "counts":dict(counts), "names":names, "agents":agents, "rows":rows, "skipped":skipped,
             "external":sum(linked(hub.master/name) for name in names) if op=="migrate" else 0}
 
 
@@ -190,7 +230,7 @@ def prepare_item(hub, folder, key, name):
     item = {"root":key,"name":name}
     active, backup, staged = hub.paths(folder,item)
     for parent in (backup.parent,staged.parent):
-        safe_path(hub.library if key=="library" else hub.home,parent)
+        safe_path(hub.library if key=="library" and hub.library != hub.roots["agents"] else hub.home,parent)
         parent.mkdir(parents=True,exist_ok=True)
     item["before"] = identity(active)
     return item, staged
@@ -215,8 +255,57 @@ def publish(hub, folder, record, items):
             new.rename(active)
 
 
+def migrate_agents(hub, folder, record, preview, destination):
+    """整包入库后撤回原生端重复入口，其他已共享端重联，所有步骤可逆序恢复。"""
+    destination.mkdir(parents=True, exist_ok=True)
+    packages = []
+    for name, (source, existing, _) in preview["agents"].items():
+        if existing:
+            continue
+        item, staged = prepare_item(hub, folder, "agents", name)
+        if item["before"]:
+            raise ValueError(f"目标已变化：{name}")
+        copy_skill(hub.master/name, staged)
+        if package_stamp(staged)[1] != source[1]:
+            raise ValueError(f"暂存内容不一致：{name}")
+        packages.append(item)
+    if plan(hub,"migrate",destination=destination)["signature"] != preview["signature"]:
+        raise ValueError("迁移范围发生变化，请重新预览。")
+    publish(hub,folder,record,packages)
+    changes = []
+    for row in preview["rows"]:
+        name = row["name"]
+        expected = {key:info for key,info,_ in row["stamp"]}
+        for key in row["clients"]:
+            item, staged = prepare_item(hub,folder,key,name)
+            if item["before"] != expected[key]:
+                raise ValueError(f"共享入口已变化：{name}")
+            if key not in NATIVE_CLIENTS:
+                stage_share(destination/name, staged)
+            changes.append(item)
+    for name, (source, existing, _) in preview["agents"].items():
+        current = package_stamp(destination/name)
+        if (package_stamp(hub.master/name) != source or not current
+                or (current != existing if existing else current[1] != source[1])):
+            raise ValueError(f"迁移期间文件发生变化：{name}")
+    store, staged = prepare_item(hub,folder,"store","active")
+    staged.mkdir()
+    (staged/"location.txt").write_text(str(destination),encoding="utf8")
+    publish(hub,folder,record,changes+[store])
+    for item in changes:
+        key, name = item["root"], item["name"]
+        path = hub.roots[key]/name
+        if key in NATIVE_CLIENTS:
+            if identity(path):
+                raise RuntimeError(f"重复入口仍存在：{name}")
+        elif not points_to(path,destination/name) or not (path/"SKILL.md").samefile(destination/name/"SKILL.md"):
+            raise RuntimeError(f"重联失败：{name}")
+
+
 def migrate(hub, folder, record, preview, destination):
     """先跨盘核对完整包，再将已共享客户端和主库设置作为一个批次切换。"""
+    if preview["agents"] is not None:
+        return migrate_agents(hub,folder,record,preview,destination)
     seed_library(hub.master,destination,preview["names"],skipped=preview["skipped"])
     if plan(hub,"migrate",destination=destination)["signature"] != preview["signature"]:
         raise RuntimeError("复制期间共享关系发生变化，请重新预览。")

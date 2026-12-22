@@ -7,7 +7,7 @@ from pathlib import Path
 
 def default_library(home):
     """新用户从个人目录开始，已启用的公共库仍以 location.txt 的记录为准。"""
-    return home / "SharedSkills"
+    return home / ".agents" / "skills"
 
 
 def check_library(home, path, roots):
@@ -21,7 +21,7 @@ def check_library(home, path, roots):
     if path.exists() and not path.is_dir():
         raise ValueError("公共库位置已被同名文件占用。")
     # 设为客户端主库后，公共库位置就是该客户端的技能目录，不再与客户端目录互斥。
-    if path not in {root for key, root in roots.items() if key in CLIENTS}:
+    if path != home/".agents"/"skills" and path not in {root for key, root in roots.items() if key in CLIENTS}:
         blocked = [root.parent for key,root in roots.items() if key not in ("store","library")]
         blocked += [home/".codex", home/".agents", home/".cc-switch",home/"AppData/Local/SkillHub",
                     home/".opencode",home/".claude",Path(__file__).resolve().parent]

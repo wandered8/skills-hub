@@ -46,6 +46,7 @@ const toggleView=()=>target!=='library'&&!!labels[target];
 // 当前客户端开关：开启=客户端配置未停用该技能且目录中存在技能包；关闭=配置停用或尚未分发。
 function toggleButton(r,withText=false){
   if(!toggleView())return '';
+  if(r.status==='原生共享'&&target!=='codex'||['外部托管','本端同名'].includes(r.status))return '<small>'+esc(r.status)+'</small>';
   const on=!!r.enabled,configMode=enableMode==='config';
   const locked=target===masterClient&&!configMode;
   const tip=r.status==='已暂存'?'恢复原始独立包':!configMode&&['本端独有','待替换'].includes(r.status)&&!locked?'暂存独立包，可用开关恢复':r.manual&&r.present?'仅手动调用，点击恢复自动调用':enableError?enableError:locked?'此客户端是主库且没有独立启用配置，需先切换主库才能停用':!r.present&&!on?(configMode?'未启用且尚未分发，点击分发并启用':'未启用，点击启用（联接主库）'):configMode?(on?'已启用，点击停用（写入客户端配置，不删除技能文件）':'已停用，点击启用（写入客户端配置）'):(on?'已启用，点击停用（仅从此客户端归档，可回滚）':'未启用，点击启用（联接主库）');
@@ -86,7 +87,7 @@ function toggleConfig(name,enabled,missing){
   },'正在检查启用状态…');
 }
 const canSend=r=>sourceView()||['本端独有','仅国际版'].includes(r.status);
-const actionable=r=>!['已共享','本端独有','已暂存'].includes(r.status);
+const actionable=r=>['待分发','待替换','仅国际版'].includes(r.status);
 let states=[];
 const colors=['violet','blue','amber','rose','green'], symbols=['box','send','sync','archive','check'];
 const hints=['','目标专用目录尚未接入。分发后将直接读取主库文件。','目标端已有同名项。分发时先备份已有目录或链接，再接入主库。','主库没有这个技能。对齐时会将国际版旧目录移入历史记录，可按批次回滚。','已连接国内版主库。整包更新后，所有已接入的客户端都会使用新版。'];
@@ -165,12 +166,16 @@ async function refresh(next=target){
   if(preview)warning('当前是只读预览。请双击 Skill Hub 快捷方式或 Skill Hub.pyw 打开本机服务。');
   if(historyRows.some(h=>['pending','restoring'].includes(h.status)))warning('上次变更未完成，请进入操作历史回滚。');
 }
+// 原生使用公共目录的条目与已联接条目同时计入共享筛选。
+function matchesState(row,state){
+  return row.status===state||(state==='已共享'&&row.status==='原生共享');
+}
 function draw(){
-  $('stats').innerHTML=states.map((s,i)=>'<button data-state="'+i+'" aria-pressed="'+(filter===i)+'" class="'+(filter===i?'selected':'')+'"><span class="icon '+colors[i]+'">'+icon(symbols[i],22)+'</span><span><small>'+(s==='仅国际版'?'本端独有':s==='待分发'&&sourceView()?'未分发':s)+'</small><strong>'+rows.filter(r=>!i||r.status===s).length+'</strong></span></button>').join('');
+  $('stats').innerHTML=states.map((s,i)=>'<button data-state="'+i+'" aria-pressed="'+(filter===i)+'" class="'+(filter===i?'selected':'')+'"><span class="icon '+colors[i]+'">'+icon(symbols[i],22)+'</span><span><small>'+(s==='仅国际版'?'本端独有':s==='待分发'&&sourceView()?'未分发':s)+'</small><strong>'+rows.filter(r=>!i||matchesState(r,s)).length+'</strong></span></button>').join('');
   if(sourceView()&&independent)for(const i of [2,3])$('stats').children[i].hidden=true;
   if(domesticSource())for(const i of [1,2])$('stats').children[i].hidden=true;
   const q=$('q').value.trim().toLowerCase(), g=$('group').value;
-  const subset=rows.filter(r=>(!filter||r.status===states[filter])&&(!g||g===group(r.name))&&(r.name+' '+r.description).toLowerCase().includes(q));
+  const subset=rows.filter(r=>(!filter||matchesState(r,states[filter]))&&(!g||g===group(r.name))&&(r.name+' '+r.description).toLowerCase().includes(q));
   const pages=Math.max(1,Math.ceil(subset.length/limit));
   page=Math.min(pages,Math.max(1,page));
   const current=subset.slice((page-1)*limit,page*limit);
@@ -199,7 +204,7 @@ function details(){
   if(pendingLibrary())return;
   if($('sendSkill'))$('sendSkill').onclick=()=>chooseRecipients(r.name);
   if($('remove'))$('remove').onclick=()=>removeSkills([r.name]);
-  $('update').disabled=preview||r.status==='已暂存';$('update').onclick=()=>importSkill(r.name);
+  $('update').disabled=preview||['已暂存','外部托管','本端同名'].includes(r.status);$('update').onclick=()=>importSkill(r.name);
   if($('share')){$('share').disabled=preview;$('share').onclick=()=>share(r.name);}
 }
 function fileList(title,names){

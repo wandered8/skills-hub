@@ -39,7 +39,13 @@ def choices(hub, name):
             continue
         try:
             safe_path(hub.home, root)
-            if not root.is_dir():
+            if hub.native(key) and hub.source_view:
+                state = "原生共享"
+            elif hub.master == hub.roots["agents"] and identity(path) and not linked(path):
+                state = "本端同名"
+            elif hub.protected(path):
+                state = "外部托管"
+            elif not root.is_dir():
                 state = "未初始化"
             elif identity(path) is None:
                 state = "新增"
@@ -68,6 +74,8 @@ def preview_transfer(hub, name, targets, collect=False):
         raise ValueError("目标不可用、已经共享或同名路径异常，请重新选择。")
     # 主库直接分发，独有包可选择加入公共库或仅复制一次。
     mode = "share" if hub.source_view else "promote" if collect else "copy"
+    if collect and any(hub.native(k) and identity(hub.roots[k]/name) for k in targets):
+        raise ValueError("原生客户端已有同名技能，请取消勾选该客户端。")
     source = hub.dest / name
     stamps = {k:fingerprint(hub.roots[k] / name) for k in [hub.target, *targets]}
     if any((source.resolve().is_relative_to(hub.roots[k]/name) or
@@ -115,7 +123,8 @@ def transfer(hub, name, targets, signature, collect=False):
                     if fingerprint(new)[1] != stamps[hub.target][1]:
                         raise ValueError("整包复制核验失败。")
                 else:
-                    stage_share(hub.master/name,new)
+                    if not hub.native(key):
+                        stage_share(hub.master/name,new)
                 actions.append(item)
             for key,stamp in stamps.items():
                 if fingerprint(hub.roots[key]/name) != stamp:
@@ -123,7 +132,9 @@ def transfer(hub, name, targets, signature, collect=False):
             publish(hub,folder,record,actions)
             for item in actions:
                 path=hub.roots[item["root"]]/name
-                if mode=="copy":
+                if mode!="copy" and hub.native(item["root"]):
+                    ok=not identity(path) and (hub.master/name/"SKILL.md").is_file()
+                elif mode=="copy":
                     ok=not linked(path) and fingerprint(path)[1]==stamps[hub.target][1]
                 else:
                     ok=points_to(path,hub.master/name) and (path/"SKILL.md").samefile(hub.master/name/"SKILL.md")
@@ -163,10 +174,16 @@ def matrix_view(hub):
                     state="已暂存"
                 elif master:
                     state="主库"
+                elif hub.protected(path):
+                    state="外部托管"
+                elif hub.native(key):
+                    state="本端同名" if identity(path) else "原生共享"
                 elif not identity(path):
                     state="未安装"
                 elif points_to(path,hub.master/name):
                     state="已共享"
+                elif hub.master == hub.roots["agents"]:
+                    state="本端同名"
                 elif (path/"SKILL.md").is_file() and skill_name(path)==name:
                     state="独立副本"
                 else:
